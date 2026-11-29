@@ -127,6 +127,26 @@ def check_forbidden(files, root, allow, out):
             out.append(Finding("error", "forbidden-file", path, 0, "file contains a private key"))
 
 
+
+BUILD_ARTIFACT_RE = re.compile(
+    r"(\.class$|\.py[cod]$|\$py\.class$"
+    r"|(^|/)__pycache__/|(^|/)node_modules/|(^|/)\.gradle/|(^|/)\.pytest_cache/"
+    r"|(^|/)target/(?:classes|test-classes|surefire-reports)/"
+    r"|(^|/)build/(?:classes|libs|tmp|reports|test-results)/"
+    r"|(^|/)bin/(?:main|test|default)/"
+    r"|(^|/)\.DS_Store$)"
+)
+
+
+def check_build_artifacts(files, allow, out):
+    for path in files:
+        if allowed(path, allow):
+            continue
+        if BUILD_ARTIFACT_RE.search(path):
+            out.append(Finding("error", "build-artifact", path, 0,
+                               "compile/runtime/OS artifact must not be committed (clean and add to .gitignore)"))
+
+
 def check_size(files, root, max_mb, allow, out):
     limit = max_mb * 1024 * 1024
     for path in files:
@@ -252,6 +272,7 @@ def main(argv=None) -> int:
     check_required(files, args.root, args.public == "true", findings)
     check_gitleaks_config(files, args.root, findings)
     check_forbidden(files, args.root, allow, findings)
+    check_build_artifacts(files, allow, findings)
     check_size(files, args.root, args.max_file_mb, allow, findings)
     check_workflows(files, args.root, args.strict_pinning == "true", allow, findings)
     check_dockerfiles(files, args.root, findings)

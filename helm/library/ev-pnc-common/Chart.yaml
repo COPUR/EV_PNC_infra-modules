@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ev-pnc-common
+description: Shared Helm library chart for EV_PNC and EV_PnC_Consent microservices (probes, non-root securityContext, HPA, PDB, NetworkPolicy).
+type: library
+version: 0.1.0

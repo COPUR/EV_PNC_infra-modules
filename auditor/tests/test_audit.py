@@ -28,7 +28,7 @@ def make_repo(files: dict[str, str]) -> str:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(text)
-    subprocess.run(["git", "-C", root, "add", "-A"], check=True)
+    subprocess.run(["git", "-C", root, "add", "-f", "-A"], check=True)
     return root
 
 
@@ -40,6 +40,7 @@ def run_audit(files, **kw):
     audit.check_required(tracked, root, kw.get("public", True), out)
     audit.check_gitleaks_config(tracked, root, out)
     audit.check_forbidden(tracked, root, allow, out)
+    audit.check_build_artifacts(tracked, allow, out)
     audit.check_workflows(tracked, root, kw.get("strict", False), allow, out)
     audit.check_dockerfiles(tracked, root, out)
     return {(f.level, f.check) for f in out}
@@ -130,6 +131,17 @@ jobs:
         self.assertEqual({c for _, c in found}, {"dockerfile-latest", "dockerfile-root"})
         ok = run_audit({**BASE, "Dockerfile": "FROM node:22-alpine AS b\nFROM scratch\nUSER 10001\n"})
         self.assertEqual(ok, set())
+
+
+    def test_build_artifacts_rejected(self):
+        found = run_audit({
+            **BASE,
+            "build/classes/java/main/App.class": "x",
+            "pkg/__pycache__/mod.cpython-313.pyc": "x",
+            ".DS_Store": "x",
+            "gradle/wrapper/gradle-wrapper.jar": "ok",
+        })
+        self.assertEqual(found, {("error", "build-artifact")})
 
 
 if __name__ == "__main__":

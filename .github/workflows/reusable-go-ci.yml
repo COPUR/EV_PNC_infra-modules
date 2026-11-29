@@ -1,0 +1,30 @@
+name: reusable-go-ci
+
+on:
+  workflow_call:
+    inputs:
+      go-version:
+        type: string
+        default: "1.24.x"
+
+permissions:
+  contents: read
+
+jobs:
+  go-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify no tracked compile/runtime artifacts
+        run: |
+          ! git ls-files | grep -E '(\.class$|(^|/)bin/|(^|/)\.DS_Store$)'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ inputs.go-version }}
+      - name: Run Go race test and vet
+        run: |
+          go vet ./...
+          go test -race ./...

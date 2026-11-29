@@ -32,16 +32,11 @@ and, on approve, merges with the chosen method (`squash` by default), pinned to 
 | approve | success, then merge | all checks green; no sensitive path; within size limits; trusted author; no open review thread |
 | wait | pending | other checks still running; the job polls up to `wait-minutes` (max 20), then holds |
 | hold | pending | a human must look: draft, stacked PR (base is not the default branch), fork, label `hold` / `do-not-merge` / `needs-human`, touches a sensitive path, more than 100 files or 3000 lines, a diff too large to inspect, deletes or disables a test, unresolved review thread |
-| block | failure (job red) | a failed check (the latest run of each check counts, so an older cancelled or re-run attempt does not) or status, merge conflict, changes requested, conflict marker or private key in the diff |
+| block | failure (job red) | a failed check or status, merge conflict, changes requested, conflict marker or private key in the diff |
 
 Sensitive paths (always a human): `.github/workflows/*`, `.github/actions/*`, `CODEOWNERS`, `.github/dependabot.yml`,
 `.gitleaks.toml`, `.auditor-allow`, `auditor/*`, `*.tf`, `*.tfvars`, `*Dockerfile*`, plus the caller's `extra-sensitive-paths`.
 They are the control plane: a PR that edits CI or the secret scanner cannot approve itself.
-
-**Content review.** The approver judges metadata and patterns, not what the change says. The CI review agent
-(`reviewer/`, check `review / verdict`) reads the diff with Claude and approves or requests changes. Pass
-`required-checks: "review / verdict"` (the caller template does) so the approver waits until that check has reported and
-passed; without it, a review that has not started yet could be missed. Together: the reviewer approves, the approver merges.
 
 GitHub does not let a PR author approve their own PR, and these PRs are authored by the repository owner, so the approval is a
 status check, not a review. The caller job grants `contents: write`, `pull-requests: write`, `statuses: write`, `checks: read`.
@@ -50,6 +45,35 @@ What a workflow cannot do (repository owner, Settings > Branches): require the `
 and CODEOWNERS review for `.github/`. Without branch protection a collaborator can still merge by hand, or edit the caller to
 drop the gate; the approver only decides what merges *automatically*. Merges made with `GITHUB_TOKEN` do not start new workflow
 runs on `main`, so the checks that ran on the PR are the ones that count.
+
+## One-command repository setup: `setup-repos.sh`
+
+`auditor/setup-repos.sh` is run once by a repository admin (`gh auth login` first). With no arguments it covers every
+non-fork, non-archived `EV_PNC_*` and `EV_PnC_Consent_*` repository of `$OWNER` (default `COPUR`). Preview first:
+
+```
+DRY_RUN=1 bash auditor/setup-repos.sh    # prints every change and its payload; changes nothing
+bash auditor/setup-repos.sh              # asks "Continue? [y/N]", then applies (YES=1 skips the question)
+```
+
+Both end with one table, headed `Plan (nothing was changed):` or `Result:`, with a row per repository (settings, labels,
+protection, open PRs without the audit checks). Without a terminal and without `YES=1` a real run refuses.
+
+| Step | What it does |
+|---|---|
+| settings | allows squash merge (the approver merges with it); sets the default workflow token to read (callers grant their own job permissions). Does **not** tick "Allow GitHub Actions to create and approve pull requests": these gates do not approve reviews. |
+| labels | creates `hold`, `do-not-merge`, `needs-human`, which the approver honours |
+| protection | only where `.github/workflows/auditor.yml` is already on the default branch: requires `audit / gitleaks` and `audit / repository audit` (pinned to GitHub Actions, app 15368), the `ci-approver` commit status (any source: the API gives statuses no app id) and, where its caller is on the branch, `review / verdict`. The job check `approve / ci-approver` is never required: it passes even when the verdict is hold. |
+| stale PRs | lists open same-repo PRs whose head has no `audit / gitleaks` check (they predate the callers, so the required check would show as "expected" forever). `UPDATE_STALE=1` merges the base into their branches (`update-branch`); a PR that conflicts is reported for you to fix. A ready, non-sensitive PR may then merge itself once its checks pass. |
+
+Rules it keeps: no secret is read or stored; an existing protection is never replaced, only its required-check list is
+extended; a new protection has no linear-history rule (hub PRs merge with a merge commit), is not "up to date" strict
+(the approver does not update branches; `STRICT=1` adds it) and requires no review (`APPROVALS=1` adds one, for use with
+the review agent); admins are not forced through the gate (`ENFORCE_ADMINS=1` changes that), so the owner can still merge gate-file PRs,
+which the approver always holds. Private repositories are skipped for protection until `INCLUDE_PRIVATE=1`, because
+their Actions may be blocked by billing and a required check that cannot run would freeze `main`. Run it again after
+the caller PRs merge: repositories whose caller is not on the default branch yet are skipped with a message.
+Tests: `bash auditor/tests/test_setup_repos.sh` (stub `gh`, no network).
 
 ## Adding it to a repository
 

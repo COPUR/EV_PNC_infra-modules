@@ -1,6 +1,8 @@
 import os
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import approve  # noqa: E402
@@ -65,23 +67,6 @@ class Decide(unittest.TestCase):
 
     def test_no_checks_yet_waits(self):
         self.assertEqual(self.verdict(checks=[]).verdict, "wait")
-
-    def test_required_check_must_report_and_pass(self):
-        policy = approve.Policy(required_checks=("review / verdict",))
-        self.assertEqual(approve.decide(facts(), policy).verdict, "wait")
-        passed = GREEN + [{"name": "review / verdict", "status": "completed", "conclusion": "success"}]
-        self.assertEqual(approve.decide(facts(checks=passed), policy).verdict, "approve")
-        failed = GREEN + [{"name": "review / verdict", "status": "completed", "conclusion": "failure"}]
-        self.assertEqual(approve.decide(facts(checks=failed), policy).verdict, "block")
-
-    def test_only_the_latest_run_of_a_check_counts(self):
-        policy = approve.Policy(required_checks=("review / verdict",))
-        cancelled = {"id": 1, "name": "review / verdict", "status": "completed", "conclusion": "cancelled"}
-        passed = {"id": 2, "name": "review / verdict", "status": "completed", "conclusion": "success"}
-        self.assertEqual(approve.decide(facts(checks=GREEN + [cancelled, passed]), policy).verdict, "approve")
-        self.assertEqual(approve.decide(facts(checks=GREEN + [passed, cancelled]), policy).verdict, "approve")
-        failed_rerun = dict(passed, id=3, conclusion="failure")
-        self.assertEqual(approve.decide(facts(checks=GREEN + [passed, failed_rerun]), policy).verdict, "block")
 
     def test_skipped_and_neutral_checks_are_fine(self):
         extra = GREEN + [{"name": "approve", "status": "completed", "conclusion": "skipped"},
@@ -154,16 +139,39 @@ class Helpers(unittest.TestCase):
         ]
         self.assertEqual(approve.latest_review_states(reviews), {"a": "APPROVED"})
 
-    def test_ci_reviewer_verdict_counts_only_on_the_head_commit(self):
-        bot = {"login": "github-actions[bot]"}
-        reviews = [
-            {"user": bot, "state": "CHANGES_REQUESTED", "submitted_at": "2026-01-01T00:00:00Z", "commit_id": "old"},
-            {"user": {"login": "alice"}, "state": "CHANGES_REQUESTED", "submitted_at": "2026-01-01T00:00:00Z", "commit_id": "old"},
-        ]
-        # the bot's verdict on an old commit is stale; a human's stays until they change it
-        self.assertEqual(approve.latest_review_states(reviews, "new"), {"alice": "CHANGES_REQUESTED"})
-        reviews.append({"user": bot, "state": "CHANGES_REQUESTED", "submitted_at": "2026-01-02T00:00:00Z", "commit_id": "new"})
-        self.assertEqual(approve.latest_review_states(reviews, "new")["github-actions[bot]"], "CHANGES_REQUESTED")
+
+def fake_run(*results):
+    """subprocess.run stand-in answering with (returncode, stdout, stderr) in turn."""
+    calls = iter(results)
+    return lambda *a, **k: subprocess.CompletedProcess(a[0], *next(calls))
+
+
+class Merge(unittest.TestCase):
+    def merge(self, *results, **kw):
+        runner = mock.Mock(side_effect=fake_run(*results))
+        with mock.patch.object(approve.subprocess, "run", runner), mock.patch.object(approve.time, "sleep") as sleep:
+            outcome = approve.merge("COPUR/x", 1, "abc", "squash", **kw)
+        return outcome, runner.call_count, sleep.call_count
+
+    def test_merges_first_time(self):
+        self.assertEqual(self.merge((0, '{"sha": "m1"}', "")), ((True, "m1"), 1, 0))
+
+    def test_retries_405_until_github_counts_the_status(self):
+        refused = (1, '{"message":"Required status check ci-approver is expected."}', "gh: ... (HTTP 405)")
+        self.assertEqual(self.merge(refused, refused, (0, '{"sha": "m2"}', "")), ((True, "m2"), 3, 2))
+
+    def test_gives_up_after_the_attempts(self):
+        refused = (1, '{"message":"not mergeable"}', "gh: ... (HTTP 405)")
+        (ok, info), calls, sleeps = self.merge(*[refused] * 3, attempts=3)
+        self.assertFalse(ok)
+        self.assertEqual((calls, sleeps), (3, 2))
+        self.assertIn("not mergeable", info)
+
+    def test_other_refusals_are_final(self):
+        for code in ("409", "422", "403"):
+            with self.subTest(code=code):
+                (ok, _), calls, sleeps = self.merge((1, "{}", f"gh: ... (HTTP {code})"))
+                self.assertEqual((ok, calls, sleeps), (False, 1, 0))
 
 
 if __name__ == "__main__":

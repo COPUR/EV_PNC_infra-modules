@@ -38,3 +38,7 @@ jobs:
         run: python3 -m unittest discover -s auditor/tests -v
       - name: gitleaks project rules
         run: bash auditor/tests/test_gitleaks_rules.sh
+      - name: packaging unit tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging/tests -v
+      - name: infra-modules structural tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v

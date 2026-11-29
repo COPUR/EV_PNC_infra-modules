@@ -1,10 +1,34 @@
+# >>> COMPILE & RUNTIME ARTIFACTS GUARDRAILS >>>
+*.class
+**/bin/main/
+**/bin/test/
+**/bin/default/
+build/
+**/build/
+target/
+**/target/
+.gradle/
+**/.gradle/
 __pycache__/
-*.pyc
-gitleaks-report.json
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+dist/
+*.egg-info/
+node_modules/
+.DS_Store
 auditor-report.json
+gitleaks-report.json
 .env
 .env.*
 !.env.example
 *.tfstate
 *.tfstate.*
+*.tfvars
+!*.tfvars.example
 .terraform/
+# <<< COMPILE & RUNTIME ARTIFACTS GUARDRAILS <<<
