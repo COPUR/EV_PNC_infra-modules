@@ -1,3 +1,4 @@
+import json
 import pathlib
 import unittest
 
@@ -42,6 +43,13 @@ class InfraModulesValidationTest(unittest.TestCase):
             self.assertTrue(p.is_file(), f"Missing workflow {wf}")
             self.assertIn("workflow_call:", p.read_text())
 
+
+    def test_observability_pack_present(self):
+        otel = (ROOT / "observability" / "otel-collector-values.yaml").read_text()
+        self.assertIn("otlp/tempo", otel)
+        self.assertIn("scrub_secrets", otel)
+        dash = json.loads((ROOT / "observability" / "api-gateway-dashboard.json").read_text())
+        self.assertGreaterEqual(len(dash["panels"]), 4)
 
 if __name__ == "__main__":
     unittest.main()

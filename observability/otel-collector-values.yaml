@@ -1,0 +1,41 @@
+# Shared OpenTelemetry Collector values for EV_PNC and EV_PnC_Consent clusters
+mode: deployment
+replicaCount: 2
+config:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+  processors:
+    batch:
+      timeout: 5s
+    attributes/scrub_secrets:
+      actions:
+        - key: authorization
+          action: delete
+        - key: dpop
+          action: delete
+  exporters:
+    otlp/tempo:
+      endpoint: tempo.observability.svc.cluster.local:4317
+    loki:
+      endpoint: https://loki.observability.svc.cluster.local/loki/api/v1/push
+    prometheus:
+      endpoint: 0.0.0.0:8889
+  service:
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [attributes/scrub_secrets, batch]
+        exporters: [otlp/tempo]
+      logs:
+        receivers: [otlp]
+        processors: [attributes/scrub_secrets, batch]
+        exporters: [loki]
+      metrics:
+        receivers: [otlp]
+        processors: [batch]
+        exporters: [prometheus]
