@@ -39,28 +39,27 @@ if gh api "repos/$repo/branches/main/protection" >/dev/null 2>&1; then
   current=$(gh api "repos/$repo/branches/main/protection/required_status_checks" 2>/dev/null) || {
     echo "main is protected but has no required status checks; add these by hand (PATCH cannot create them):" >&2
     printf '  %s\n' "review / verdict" "$@" >&2; exit 1; }
-  payload=$(python3 -c '
-import json, sys
-cur = json.loads(sys.argv[1] or "{}"); app = int(sys.argv[2])
-checks = [{"context": c["context"], **({"app_id": c["app_id"]} if c.get("app_id") else {})} for c in cur.get("checks", [])]
-have = {c["context"] for c in checks}
-checks += [{"context": w, "app_id": app} for w in sys.argv[3].splitlines() if w and w not in have]
-print(json.dumps({"strict": cur.get("strict", False), "checks": checks}))' "$current" "$actions_app_id" "$wanted")
+  payload=$(jq -nc --argjson cur "${current:-{}}" --argjson app "$actions_app_id" --arg wanted "$wanted" '
+    ($cur.checks // [] | map({context} + (if .app_id then {app_id} else {} end))) as $checks
+    | ($checks | map(.context)) as $have
+    | ($wanted | split("\n") | map(select(length > 0 and (. as $w | $have | index($w) | not)) | {context: ., app_id: $app})) as $added
+    | {strict: ($cur.strict // false), checks: ($checks + $added)}')
   write PATCH "repos/$repo/branches/main/protection/required_status_checks" "$payload"
   echo "merge gate on for $repo: main already protected, required checks extended"
 else
   approvals="${APPROVALS:-1}"
-  payload=$(python3 -c '
-import json, sys
-app, approvals, strict = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == "1"
-checks = [{"context": w, "app_id": app} for w in sys.argv[4].splitlines() if w]
-print(json.dumps({
-  "required_status_checks": {"strict": strict, "checks": checks},
-  "enforce_admins": False,
-  "required_pull_request_reviews": {"required_approving_review_count": approvals, "dismiss_stale_reviews": True} if approvals > 0 else None,
-  "restrictions": None, "required_linear_history": False,
-  "allow_force_pushes": False, "allow_deletions": False, "required_conversation_resolution": False}))' \
-    "$actions_app_id" "$approvals" "${STRICT:-}" "$wanted")
+  payload=$(jq -nc --argjson app "$actions_app_id" --argjson approvals "$approvals" --arg strict "${STRICT:-}" --arg wanted "$wanted" '
+    ($wanted | split("\n") | map(select(length > 0) | {context: ., app_id: $app})) as $checks
+    | {
+        required_status_checks: {strict: ($strict == "1"), checks: $checks},
+        enforce_admins: false,
+        required_pull_request_reviews: (if $approvals > 0 then {required_approving_review_count: $approvals, dismiss_stale_reviews: true} else null end),
+        restrictions: null,
+        required_linear_history: false,
+        allow_force_pushes: false,
+        allow_deletions: false,
+        required_conversation_resolution: false
+      }')
   write PUT "repos/$repo/branches/main/protection" "$payload"
   echo "merge gate on for $repo: main protected, required checks: $(printf '%s' "$wanted" | paste -sd, -)"
 fi

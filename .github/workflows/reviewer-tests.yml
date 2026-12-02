@@ -3,9 +3,9 @@ name: reviewer-tests
 on:
   push:
     branches: [main]
-    paths: ["reviewer/**", ".github/workflows/ci-reviewer.yml", ".github/workflows/reviewer-tests.yml"]
+    paths: ["internal/reviewer/**", "cmd/pnc-reviewer/**", ".github/workflows/ci-reviewer.yml", ".github/workflows/reviewer-tests.yml"]
   pull_request:
-    paths: ["reviewer/**", ".github/workflows/ci-reviewer.yml", ".github/workflows/reviewer-tests.yml"]
+    paths: ["internal/reviewer/**", "cmd/pnc-reviewer/**", ".github/workflows/ci-reviewer.yml", ".github/workflows/reviewer-tests.yml"]
 
 permissions:
   contents: read
@@ -18,10 +18,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Unit tests
-        run: python3 -m unittest discover -s reviewer/tests -v
-      - name: Requirements install with hashes
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Reviewer Go race tests
         run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes -r reviewer/requirements.txt
-          "$RUNNER_TEMP/venv/bin/python" -c "import anthropic; print(anthropic.__version__)"
+          go vet ./internal/reviewer/... ./cmd/pnc-reviewer/...
+          go test -race -v ./internal/reviewer/... ./cmd/pnc-reviewer/...

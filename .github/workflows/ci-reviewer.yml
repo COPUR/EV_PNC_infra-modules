@@ -1,14 +1,10 @@
 name: ci-reviewer
 
-# Reusable CI review agent for the EV_PNC and EV_PnC_Consent repositories.
-# Callers: reviewer/templates/review-caller.yml. Docs: reviewer/README.md.
-# The `verdict` job passes only when the reviewer approves the PR's head commit;
-# branch protection requires it, and auto-merge waits for it.
 on:
   workflow_call:
     inputs:
       reviewer-ref:
-        description: Commit of COPUR/EV_PNC_infra-modules holding the reviewer script; callers pass the same SHA they pin in `uses:`
+        description: Commit of COPUR/EV_PNC_infra-modules holding the reviewer binary; callers pass the same SHA they pin in `uses:`
         type: string
         default: main
       model:
@@ -65,10 +61,10 @@ jobs:
           path: .reviewer-src
           persist-credentials: false
 
-      - name: Install the Anthropic SDK (pinned, hash-checked)
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes -r .reviewer-src/reviewer/requirements.txt
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
 
       - name: Review
         env:
@@ -80,7 +76,7 @@ jobs:
           PROTECTED_PATHS: ${{ inputs.protected-paths }}
           MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
         run: |
-          "$RUNNER_TEMP/venv/bin/python" .reviewer-src/reviewer/review.py \
+          go -C .reviewer-src run ./cmd/pnc-reviewer \
             --model "$MODEL" --effort "$EFFORT" \
             --req-id-pattern "$REQ_ID_PATTERN" \
             --protected-paths "$PROTECTED_PATHS" \

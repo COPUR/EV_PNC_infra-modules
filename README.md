@@ -1,24 +1,28 @@
 # EV_PNC_infra-modules
 
-Reusable Terraform modules, Helm library charts, packaging-graph checks, and shared CI security/review/approval workflows for all `EV_PNC_*` and `EV_PnC_Consent_*` repositories. Contains zero environment-specific values.
+Reusable Terraform modules, Helm library charts, Go 1.27 packaging/auditor/approver/reviewer CLIs, and shared CI security/review/approval workflows for all `EV_PNC_*` and `EV_PnC_Consent_*` repositories. Contains zero environment-specific values and zero Python (`ADR-0021`).
 
 ## Repository Layout
 
 - `terraform/modules/` — Versioned, environment-agnostic Terraform modules enforcing mandatory cost tags (`project`, `component`, `env`, `owner`), TLS 1.3, encryption at rest, and least privilege:
   - `k8s-namespace`, `postgres-ha`, `redis-cache`, `kafka-strimzi-topics` (KRaft RF=3, `min.insync.replicas=2`), `worm-object-storage` (>=13-month Object Lock), `mtls-gateway`.
 - `helm/library/ev-pnc-common/` — Helm library chart providing standardized `Deployment` (non-root `10001`, read-only rootfs, separate liveness/readiness probes), `Service`, `HPA`, `PDB`, and `NetworkPolicy` templates.
-- `auditor/` — Shared repository hygiene & compile/runtime build-artifact gate (`audit.py`), project-specific `gitleaks` rules (TCKN, PAN, OCPI token, Kafka JAAS), and automated `ci-approver` policy (`approve.py`).
-- `reviewer/` — Reusable PR review agent (`review.py`) and repository setup utilities.
-- `packaging/` — Component-graph acyclic/stability/abstractness checker (`packaging_check.py`) and dependency/model ADR rule verifier (`change_rules.py`, card `M-02`).
-- `.github/workflows/` — Reusable `workflow_call` pipelines (`ci-auditor.yml`, `ci-approver.yml`, `ci-reviewer.yml`, `packaging-check.yml`, `reusable-java-ci.yml`, `reusable-go-ci.yml`, `reusable-python-ci.yml`).
+- `observability/` — Shared OTLP OpenTelemetry collector values (`scrub_secrets`) and API gateway dashboard.
+- `cmd/` & `internal/` — **Go 1.27** stdlib governance binaries:
+  - `cmd/pnc-auditor` (`internal/auditor/audit.go`): hygiene, artifact gate, `zero-python-stack`, `redis-pubsub-payment-guard`, action pinning.
+  - `cmd/pnc-approver` (`internal/auditor/approve.go`): automated `ci-approver` merge gate.
+  - `cmd/pnc-packaging` (`internal/packaging/`): Tarjan SCC cycle, SDP, SAP, dependency & OCPI model change rules (`M-02`).
+  - `cmd/pnc-reviewer` (`internal/reviewer/`): Anthropic Messages API CI review agent.
+- `auditor/`, `packaging/`, `reviewer/` — Policies, gitleaks project rules (`TCKN`, `PAN`, `OCPI`, `Kafka JAAS`), `components.csv`, and setup shell helpers.
+- `.github/workflows/` — Reusable `workflow_call` pipelines (`ci-auditor.yml`, `ci-approver.yml`, `ci-reviewer.yml`, `packaging-check.yml`, `reusable-java-ci.yml`, `reusable-go-ci.yml`).
 
 ## Verification
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s auditor/tests -v
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s reviewer/tests -v
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging/tests -v
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+go vet ./...
+go test -race -v ./...
+bash auditor/tests/test_gitleaks_rules.sh
+bash auditor/tests/test_setup_repos.sh
 ```
 
 ## Status & License

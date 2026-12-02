@@ -1,7 +1,5 @@
 name: ci-auditor
 
-# Reusable CI/CD auditor for the EV_PNC and EV_PnC_Consent repositories.
-# Callers: see auditor/templates/auditor-caller.yml. Docs: auditor/README.md.
 on:
   workflow_call:
     inputs:
@@ -17,8 +15,12 @@ on:
         description: Largest tracked file allowed, in MiB
         type: number
         default: 5
+      forbid-python:
+        description: Fail when tracked Python files or manifests exist (ADR-0021 zero-Python standard)
+        type: boolean
+        default: true
       auditor-ref:
-        description: Ref of COPUR/EV_PNC_infra-modules that holds the auditor scripts; callers pass the same SHA they pin in `uses:`
+        description: Ref of COPUR/EV_PNC_infra-modules that holds the auditor binary; callers pass the same SHA they pin in `uses:`
         type: string
         default: main
 
@@ -37,7 +39,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check out the auditor scripts
+      - name: Check out the auditor source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: COPUR/EV_PNC_infra-modules
@@ -63,8 +65,6 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
         run: |
-          # pull_request: only the PR's commits. push: the pushed range, or this branch's own
-          # history when the branch is new. schedule / dispatch: every branch (gitleaks default).
           GITLEAKS_LOG_OPTS=""
           if [ "$EVENT_NAME" = "pull_request" ]; then
             GITLEAKS_LOG_OPTS="${PR_BASE}..${PR_HEAD}"
@@ -98,7 +98,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check out the auditor scripts
+      - name: Check out the auditor source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: COPUR/EV_PNC_infra-modules
@@ -106,21 +106,23 @@ jobs:
           path: .auditor-src
           persist-credentials: false
 
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
+
       - name: Repository and workflow hygiene
         env:
           PUBLIC: ${{ inputs.public }}
           STRICT_PINNING: ${{ inputs.strict-pinning }}
           MAX_FILE_MB: ${{ inputs.max-file-mb }}
+          FORBID_PYTHON: ${{ inputs.forbid-python }}
         run: |
-          python3 .auditor-src/auditor/audit.py \
+          go -C .auditor-src run ./cmd/pnc-auditor \
+            --root "$GITHUB_WORKSPACE" \
             --public "$PUBLIC" --strict-pinning "$STRICT_PINNING" \
+            --forbid-python "$FORBID_PYTHON" \
             --max-file-mb "$MAX_FILE_MB" --json "$RUNNER_TEMP/auditor-report.json"
-
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        if: always() && hashFiles('.github/workflows/*.yml', '.github/workflows/*.yaml') != ''
-        with:
-          go-version: stable
-          cache: false
 
       - name: Lint workflows (actionlint)
         if: always() && hashFiles('.github/workflows/*.yml', '.github/workflows/*.yaml') != ''

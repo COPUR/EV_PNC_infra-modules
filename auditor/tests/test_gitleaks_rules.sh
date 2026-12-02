@@ -18,7 +18,7 @@ git add -A && git commit -qm "base"
 fail=0
 expect_rules() { # expected rule ids (space separated), sorted compare
   local got
-  got="$(python3 -c 'import json;print(" ".join(sorted({r["RuleID"] for r in json.load(open("gitleaks-report.json"))})))')"
+  got="$(jq -r '[.[].RuleID] | unique | sort | join(" ")' gitleaks-report.json)"
   if [ "$got" != "$1" ]; then echo "FAIL: expected [$1] got [$got]"; fail=1; else echo "ok: [$got]"; fi
 }
 
