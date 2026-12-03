@@ -182,8 +182,13 @@ func EnforcePolicy(modelVerdict string, findings []ReviewFinding) string {
 	return "request_changes"
 }
 
+// gitRun runs git in the pull request checkout. The CI job starts the reviewer with
+// `go -C .reviewer-src run`, so the process directory is the reviewer checkout, which does not
+// hold the PR's base and head commits; GITHUB_WORKSPACE points at the PR checkout.
 func gitRun(args ...string) (string, error) {
-	out, err := exec.Command("git", args...).Output()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = os.Getenv("GITHUB_WORKSPACE")
+	out, err := cmd.Output()
 	return string(out), err
 }
 
