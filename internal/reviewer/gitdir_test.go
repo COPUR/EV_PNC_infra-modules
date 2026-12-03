@@ -58,3 +58,20 @@ func TestGitCommandsUseProcessDirWhenWorkspaceUnset(t *testing.T) {
 		t.Fatalf("local run without GITHUB_WORKSPACE: %v", err)
 	}
 }
+
+func TestGitDiffTextAndErrors(t *testing.T) {
+	pr := t.TempDir()
+	runGit(t, pr, "init", "-q", "-b", "main")
+	runGit(t, pr, "commit", "-q", "--allow-empty", "-m", "base")
+	base := runGit(t, pr, "rev-parse", "HEAD")
+	t.Setenv("GITHUB_WORKSPACE", pr)
+	if _, err := gitDiffText(base, base); err != nil {
+		t.Fatalf("diff: %v", err)
+	}
+	if _, err := gitChangedPaths("nope1", "nope2"); err == nil {
+		t.Fatal("expected error for unknown revisions")
+	}
+	if _, err := gitCommitSubjects("nope1", "nope2"); err == nil {
+		t.Fatal("expected error for unknown revisions")
+	}
+}

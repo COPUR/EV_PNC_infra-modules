@@ -8,9 +8,9 @@ on:
         type: string
         default: main
       model:
-        description: Claude model that reviews the diff
+        description: Gemini model that reviews the diff, or a comma-separated list tried in order when a model is busy or out of quota
         type: string
-        default: claude-opus-5-5
+        default: gemini-3-flash-preview,gemini-flash-latest,gemini-2.5-flash
       effort:
         description: Review effort (low, medium, high, xhigh, max)
         type: string
@@ -28,8 +28,11 @@ on:
         type: number
         default: 400000
     secrets:
+      gemini-api-key:
+        description: Gemini API key used by the reviewer (repository secret GEMINI_API_KEY)
+        required: false
       anthropic-api-key:
-        description: Anthropic API key used by the reviewer
+        description: Deprecated and unused since the reviewer moved to Gemini; still accepted so older callers do not break
         required: false
 
 permissions:
@@ -69,7 +72,7 @@ jobs:
       - name: Review
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          ANTHROPIC_API_KEY: ${{ secrets.anthropic-api-key }}
+          GEMINI_API_KEY: ${{ secrets.gemini-api-key }}
           MODEL: ${{ inputs.model }}
           EFFORT: ${{ inputs.effort }}
           REQ_ID_PATTERN: ${{ inputs.req-id-pattern }}
