@@ -87,6 +87,7 @@ type Facts struct {
 	Labels            []string
 	Files             []PRFile
 	ReviewStates      map[string]string
+	Reviews           []ReviewItem
 	UnresolvedThreads int
 	MergeableState    string
 	Checks            []CheckRun
@@ -203,13 +204,17 @@ func Decide(facts Facts, policy Policy) Decision {
 	hold = append(hold, dHold...)
 	block = append(block, dBlock...)
 
-	revNames := make([]string, 0, len(facts.ReviewStates))
-	for k := range facts.ReviewStates {
+	reviewStates := facts.ReviewStates
+	if len(reviewStates) == 0 && len(facts.Reviews) > 0 {
+		reviewStates = LatestReviewStatesForHead(facts.Reviews, facts.HeadSHA)
+	}
+	revNames := make([]string, 0, len(reviewStates))
+	for k := range reviewStates {
 		revNames = append(revNames, k)
 	}
 	sort.Strings(revNames)
 	for _, r := range revNames {
-		if facts.ReviewStates[r] == "CHANGES_REQUESTED" {
+		if reviewStates[r] == "CHANGES_REQUESTED" {
 			block = append(block, fmt.Sprintf("changes requested by `%s`", r))
 		}
 	}
@@ -341,17 +346,31 @@ func ParseStream(text string) ([]json.RawMessage, error) {
 }
 
 type ReviewItem struct {
+	ID   int64 `json:"id,omitempty"`
 	User struct {
 		Login string `json:"login"`
 	} `json:"user"`
 	State       string `json:"state"`
+	CommitID    string `json:"commit_id,omitempty"`
 	SubmittedAt string `json:"submitted_at"`
 }
 
 func LatestReviewStates(reviews []ReviewItem) map[string]string {
+	return LatestReviewStatesForHead(reviews, "")
+}
+
+// LatestReviewStatesForHead computes the latest effective review state per
+// reviewer for headSHA. Automation ([bot]) reviews explicitly tied to an older
+// commit_id are ignored so stale bot CHANGES_REQUESTED reviews do not block a
+// newer head commit, while human CHANGES_REQUESTED reviews remain sticky until
+// that reviewer approves or their review is dismissed.
+func LatestReviewStatesForHead(reviews []ReviewItem, headSHA string) map[string]string {
 	sorted := append([]ReviewItem(nil), reviews...)
 	sort.SliceStable(sorted, func(i, j int) bool {
-		return sorted[i].SubmittedAt < sorted[j].SubmittedAt
+		if sorted[i].SubmittedAt != sorted[j].SubmittedAt {
+			return sorted[i].SubmittedAt < sorted[j].SubmittedAt
+		}
+		return sorted[i].ID < sorted[j].ID
 	})
 	states := map[string]string{}
 	for _, r := range sorted {
@@ -359,9 +378,16 @@ func LatestReviewStates(reviews []ReviewItem) map[string]string {
 		if user == "" {
 			user = "?"
 		}
-		if r.State == "DISMISSED" {
+		if strings.HasSuffix(user, "[bot]") && headSHA != "" && r.CommitID != "" && r.CommitID != headSHA {
+			continue
+		}
+		switch r.State {
+		case "COMMENTED":
+			// Follow-up comments on the same commit must not clear CHANGES_REQUESTED or APPROVED.
+			continue
+		case "DISMISSED":
 			delete(states, user)
-		} else if r.State == "APPROVED" || r.State == "CHANGES_REQUESTED" {
+		case "APPROVED", "CHANGES_REQUESTED":
 			states[user] = r.State
 		}
 	}
@@ -486,7 +512,7 @@ func gatherWith(repo string, pr int, runID string, run CmdRunner) (Facts, error)
 			files = append(files, f)
 		}
 	}
-	reviewsText, err := ghMustWith(run, "api", "--paginate", fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, pr), "--jq", ".[] | {user:{login:.user.login},state,submitted_at}")
+	reviewsText, err := ghMustWith(run, "api", "--paginate", fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, pr), "--jq", ".[] | {id,user:{login:.user.login},state,commit_id,submitted_at}")
 	if err != nil {
 		return Facts{}, err
 	}
@@ -568,7 +594,7 @@ func gatherWith(repo string, pr int, runID string, run CmdRunner) (Facts, error)
 		State: p.State, Merged: p.Merged, Draft: p.Draft, HeadSHA: p.Head.SHA,
 		BaseRef: p.Base.Ref, DefaultBranch: rm.DefaultBranch, HeadRepo: headRepo,
 		BaseRepo: p.Base.Repo.FullName, Author: p.User.Login, Labels: labels,
-		Files: files, ReviewStates: LatestReviewStates(reviews), UnresolvedThreads: unresolved,
+		Files: files, ReviewStates: LatestReviewStatesForHead(reviews, p.Head.SHA), Reviews: reviews, UnresolvedThreads: unresolved,
 		MergeableState: mState, Checks: checks, Statuses: stWrap.Statuses,
 	}, nil
 }
