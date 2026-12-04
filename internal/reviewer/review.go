@@ -495,6 +495,9 @@ func Decide(cfg Config, pr PRPayload, deps Deps) (Verdict, string, error) {
 	if err != nil {
 		return Verdict{}, "", err
 	}
+	if _, err := ValidateModels(cfg.Model); err != nil {
+		return Verdict{}, "", err
+	}
 	meta := map[string]any{"repo": cfg.Repo, "title": pr.Title, "body": pr.Body, "commits": commits}
 	res, err := deps.AskModel(cfg.Model, cfg.Effort, meta, diff)
 	if err != nil {

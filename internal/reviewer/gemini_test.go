@@ -5,6 +5,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -35,11 +38,11 @@ func TestGeminiReviewSendsSchemaKeyAndPrompt(t *testing.T) {
 	defer srv.Close()
 
 	c := &GeminiClient{BaseURL: srv.URL, APIKey: "test-key", HTTP: srv.Client()}
-	res, err := c.Review("gemini-pro-latest", "high", map[string]any{"repo": "COPUR/x", "title": "fix: a", "commits": []string{"fix: a"}}, "DIFF-BODY")
+	res, err := c.Review("gemini-3.8-flash", "high", map[string]any{"repo": "COPUR/x", "title": "fix: a", "commits": []string{"fix: a"}}, "DIFF-BODY")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotPath != "/models/gemini-pro-latest:generateContent" || gotKey != "test-key" {
+	if gotPath != "/models/gemini-3.8-flash:generateContent" || gotKey != "test-key" {
 		t.Fatalf("path=%q key=%q", gotPath, gotKey)
 	}
 	if res.Verdict != "approve" || len(res.Findings) != 1 || *res.Findings[0].Line != 3 {
@@ -220,5 +223,82 @@ func TestDecideReportsModelThatAnswered(t *testing.T) {
 	}
 	if _, m, _ := Decide(baseCfg(), basePR(), d); m != "fallback-model" {
 		t.Fatalf("model %q", m)
+	}
+}
+
+func TestDefaultModelPinnedAndValidationRejectsRetiredAndFloatingAliases(t *testing.T) {
+	want := []string{"gemini-3.8-flash"}
+	if DefaultModel != "gemini-3.8-flash" {
+		t.Fatalf("DefaultModel = %q, want %q", DefaultModel, "gemini-3.8-flash")
+	}
+	if got := SplitModels(DefaultModel); !reflect.DeepEqual(got, want) {
+		t.Fatalf("SplitModels(DefaultModel) = %v, want %v", got, want)
+	}
+	validated, err := ValidateModels(DefaultModel)
+	if err != nil || !reflect.DeepEqual(validated, want) {
+		t.Fatalf("ValidateModels(DefaultModel) = (%v, %v), want (%v, nil)", validated, err, want)
+	}
+
+	// Verify ci-reviewer.yml default model matches the single pinned model with no banned aliases.
+	wfRaw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci-reviewer.yml"))
+	if err != nil {
+		t.Fatalf("read ci-reviewer.yml: %v", err)
+	}
+	wfText := string(wfRaw)
+	if !strings.Contains(wfText, "default: gemini-3.8-flash") {
+		t.Fatalf("ci-reviewer.yml must default model to gemini-3.8-flash")
+	}
+	for _, banned := range []string{"gemini-2.5-flash", "gemini-flash-latest", "gemini-3-flash-preview"} {
+		if strings.Contains(wfText, banned) {
+			t.Fatalf("ci-reviewer.yml still contains banned model %q", banned)
+		}
+	}
+
+	rejected := []string{
+		"",
+		" , ",
+		"gemini-2.5-flash",
+		"gemini-2.5-pro",
+		"gemini-2.5-flash-lite",
+		"gemini-flash-latest",
+		"gemini-pro-latest",
+		"gemini-3-flash-preview",
+		"gemini-3.8-flash-preview",
+		"gemini-3.8-flash,gemini-2.5-flash",
+		"gemini-3.8-flash,gemini-flash-latest",
+	}
+	httpCalled := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		httpCalled = true
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv("GEMINI_API_BASE", srv.URL)
+
+	c := &GeminiClient{BaseURL: srv.URL, APIKey: "k", HTTP: srv.Client(), Sleep: func(time.Duration) {}}
+	for _, m := range rejected {
+		if _, err := ValidateModels(m); err == nil {
+			t.Fatalf("ValidateModels(%q) unexpectedly succeeded", m)
+		}
+		if _, err := c.ReviewWithFallback(SplitModels(m), "high", nil, "d"); err == nil {
+			t.Fatalf("ReviewWithFallback(%q) unexpectedly succeeded", m)
+		}
+		if _, err := askGeminiHTTP(m, "high", nil, "d"); err == nil {
+			t.Fatalf("askGeminiHTTP(%q) unexpectedly succeeded", m)
+		}
+		if m != "" && strings.TrimSpace(strings.Trim(m, ",")) != "" && !strings.Contains(m, ",") {
+			if _, err := c.Review(m, "high", nil, "d"); err == nil {
+				t.Fatalf("Review(%q) unexpectedly succeeded", m)
+			}
+		}
+		cfg := baseCfg()
+		cfg.Model = m
+		if _, _, err := Decide(cfg, basePR(), okDeps("approve")); m != "" && err == nil {
+			t.Fatalf("Decide with model %q unexpectedly succeeded", m)
+		}
+	}
+	if httpCalled {
+		t.Fatal("rejected model triggered an HTTP request instead of failing before transport")
 	}
 }

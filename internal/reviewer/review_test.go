@@ -20,7 +20,7 @@ func basePR() PRPayload {
 }
 
 func baseCfg() Config {
-	return Config{Repo: "COPUR/EV_PNC_docs", Model: "gemini-pro-latest", Effort: "high", MaxDiffChars: 400000}
+	return Config{Repo: "COPUR/EV_PNC_docs", Model: "gemini-3.8-flash", Effort: "high", MaxDiffChars: 400000}
 }
 
 func TestReviewerDeterministicGates(t *testing.T) {
@@ -86,7 +86,7 @@ func TestDecideAndCLI(t *testing.T) {
 	}
 
 	v, m, _ := Decide(baseCfg(), basePR(), stubDeps)
-	if !v.Approved() || !calledModel || m != "gemini-pro-latest" {
+	if !v.Approved() || !calledModel || m != "gemini-3.8-flash" {
 		t.Fatalf("clean review failed: %+v model=%s", v, m)
 	}
 

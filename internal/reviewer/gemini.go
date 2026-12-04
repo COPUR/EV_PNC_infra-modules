@@ -15,9 +15,9 @@ import (
 // DefaultGeminiBase is the Gemini API root; GEMINI_API_BASE overrides it (tests, proxies).
 const DefaultGeminiBase = "https://generativelanguage.googleapis.com/v1beta"
 
-// DefaultModel lists the Gemini models tried in order when the caller does not choose any. The
-// Pro models have no free-tier quota on the project behind the key, so Flash models come first.
-const DefaultModel = "gemini-3-flash-preview,gemini-flash-latest,gemini-2.5-flash"
+// DefaultModel pins the Gemini model used when the caller does not override it.
+// Retired gemini-2.5-* models and floating/preview aliases (*-latest, *-preview) are rejected.
+const DefaultModel = "gemini-3.8-flash"
 
 // GeminiClient asks a Gemini model for a structured review verdict. The API key travels only in
 // the x-goog-api-key header: never in the URL, an error message or a log line.
@@ -48,11 +48,15 @@ func NewGeminiClientFromEnv() (*GeminiClient, error) {
 
 // askGeminiHTTP reviews with the first model in the comma-separated list that is available.
 func askGeminiHTTP(models, effort string, meta map[string]any, diff string) (ModelResult, error) {
+	parsed, err := ValidateModels(models)
+	if err != nil {
+		return ModelResult{}, err
+	}
 	c, err := NewGeminiClientFromEnv()
 	if err != nil {
 		return ModelResult{}, err
 	}
-	return c.ReviewWithFallback(SplitModels(models), effort, meta, diff)
+	return c.ReviewWithFallback(parsed, effort, meta, diff)
 }
 
 // unavailableError marks a model that stayed busy or out of quota (429, 5xx, no connection).
@@ -72,11 +76,50 @@ func SplitModels(list string) []string {
 	return out
 }
 
+// ValidateModel rejects empty, retired (gemini-2.5-*), and floating/preview
+// (*-latest, *-preview) Gemini model identifiers.
+func ValidateModel(model string) error {
+	m := strings.TrimSpace(model)
+	if m == "" {
+		return fmt.Errorf("no Gemini model configured")
+	}
+	if strings.ContainsAny(m, " \t\r\n/?#") {
+		return fmt.Errorf("invalid Gemini model identifier %q", m)
+	}
+	lower := strings.ToLower(m)
+	if lower == "gemini-2.5" || strings.HasPrefix(lower, "gemini-2.5-") {
+		return fmt.Errorf("retired Gemini model %q is not allowed", m)
+	}
+	if strings.HasSuffix(lower, "-latest") || strings.HasSuffix(lower, "-preview") {
+		return fmt.Errorf("floating or preview Gemini model alias %q is not allowed", m)
+	}
+	return nil
+}
+
+// ValidateModels splits a comma-separated model list and validates every entry.
+func ValidateModels(list string) ([]string, error) {
+	models := SplitModels(list)
+	if len(models) == 0 {
+		return nil, fmt.Errorf("no Gemini model configured")
+	}
+	for _, m := range models {
+		if err := ValidateModel(m); err != nil {
+			return nil, err
+		}
+	}
+	return models, nil
+}
+
 // ReviewWithFallback tries each model in order and moves on only when a model is unavailable;
 // any other failure (bad request, unparsable answer) stops the review, which then fails closed.
 func (c *GeminiClient) ReviewWithFallback(models []string, effort string, meta map[string]any, diff string) (ModelResult, error) {
 	if len(models) == 0 {
 		return ModelResult{}, fmt.Errorf("no Gemini model configured")
+	}
+	for _, m := range models {
+		if err := ValidateModel(m); err != nil {
+			return ModelResult{}, err
+		}
 	}
 	var busy []string
 	for _, m := range models {
@@ -138,6 +181,9 @@ func ReviewSchema() map[string]any {
 // Review sends the pull request to Gemini and returns the parsed verdict. Every failure is an
 // error, so the caller fails closed (request_changes) instead of approving.
 func (c *GeminiClient) Review(model, effort string, meta map[string]any, diff string) (ModelResult, error) {
+	if err := ValidateModel(model); err != nil {
+		return ModelResult{}, err
+	}
 	payload := map[string]any{
 		"systemInstruction": map[string]any{"parts": []any{map[string]any{"text": SystemPrompt}}},
 		"contents": []any{map[string]any{
