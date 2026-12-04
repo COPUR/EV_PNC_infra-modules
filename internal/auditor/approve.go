@@ -380,9 +380,13 @@ func LatestReviewStatesForHead(reviews []ReviewItem, headSHA string) map[string]
 		if user == "" {
 			user = "?"
 		}
-		if r.State == "DISMISSED" {
+		switch r.State {
+		case "COMMENTED":
+			// Follow-up comments on the same commit must not clear CHANGES_REQUESTED or APPROVED.
+			continue
+		case "DISMISSED":
 			delete(states, user)
-		} else if r.State == "APPROVED" || r.State == "CHANGES_REQUESTED" {
+		case "APPROVED", "CHANGES_REQUESTED":
 			states[user] = r.State
 		}
 	}

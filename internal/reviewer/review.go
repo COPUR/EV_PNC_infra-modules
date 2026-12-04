@@ -372,10 +372,7 @@ func isOwnBotReview(rev map[string]any) bool {
 	if login == "github-actions[bot]" {
 		return true
 	}
-	if strings.HasSuffix(login, "[bot]") && strings.Contains(body, Marker) {
-		return true
-	}
-	return login == "" && strings.Contains(body, Marker)
+	return strings.HasSuffix(login, "[bot]") && strings.Contains(body, Marker)
 }
 
 func reviewIDOf(rev map[string]any) int64 {
