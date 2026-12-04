@@ -107,6 +107,7 @@ type Deps struct {
 	CommitSubjects func(base, head string) ([]string, error)
 	AskModel       func(model, effort string, meta map[string]any, diff string) (ModelResult, error)
 	GitHubReq      func(method, path string, payload any) (map[string]any, int, error)
+	GitHubList     func(path string) ([]map[string]any, int, error)
 }
 
 func DefaultDeps() Deps {
@@ -116,6 +117,7 @@ func DefaultDeps() Deps {
 		CommitSubjects: gitCommitSubjects,
 		AskModel:       askGeminiHTTP,
 		GitHubReq:      githubHTTP,
+		GitHubList:     githubHTTPList,
 	}
 }
 
@@ -297,7 +299,7 @@ func defaultGitHubAPI() string {
 	return "https://api.github.com"
 }
 
-func githubHTTP(method, path string, payload any) (map[string]any, int, error) {
+func githubHTTPRaw(method, path string, payload any) ([]byte, int, error) {
 	api := defaultGitHubAPI()
 	var bodyReader io.Reader
 	if payload != nil {
@@ -327,11 +329,94 @@ func githubHTTP(method, path string, payload any) (map[string]any, int, error) {
 	if resp.StatusCode >= 300 {
 		return nil, resp.StatusCode, fmt.Errorf("github HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
+	return raw, resp.StatusCode, nil
+}
+
+func githubHTTP(method, path string, payload any) (map[string]any, int, error) {
+	raw, code, err := githubHTTPRaw(method, path, payload)
+	if err != nil {
+		return nil, code, err
+	}
 	var out map[string]any
 	if len(bytes.TrimSpace(raw)) > 0 {
 		_ = json.Unmarshal(raw, &out)
 	}
-	return out, resp.StatusCode, nil
+	return out, code, nil
+}
+
+func githubHTTPList(path string) ([]map[string]any, int, error) {
+	raw, code, err := githubHTTPRaw(http.MethodGet, path, nil)
+	if err != nil {
+		return nil, code, err
+	}
+	var out []map[string]any
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, code, err
+		}
+	}
+	return out, code, nil
+}
+
+func shortCommit(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+func isOwnBotReview(rev map[string]any) bool {
+	body, _ := rev["body"].(string)
+	user, _ := rev["user"].(map[string]any)
+	login, _ := user["login"].(string)
+	isBot := login == "github-actions[bot]" || strings.HasSuffix(login, "[bot]")
+	return isBot && strings.Contains(body, Marker)
+}
+
+func reviewIDOf(rev map[string]any) int64 {
+	switch v := rev["id"].(type) {
+	case float64:
+		return int64(v)
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	default:
+		return 0
+	}
+}
+
+func dismissStaleReviews(deps Deps, repo string, prNumber int, headSHA string, keepReviewID int64, stdout io.Writer) {
+	if deps.GitHubList == nil || deps.GitHubReq == nil {
+		return
+	}
+	const perPage = 100
+	msg := fmt.Sprintf("Superseded by CI reviewer approval on commit %s", shortCommit(headSHA))
+	for page := 1; ; page++ {
+		listPath := fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=%d&page=%d", repo, prNumber, perPage, page)
+		reviews, code, err := deps.GitHubList(listPath)
+		if err != nil {
+			fmt.Fprintf(stdout, "::warning::could not list PR reviews for dismissal (%d): %v\n", code, err)
+			return
+		}
+		for _, rev := range reviews {
+			state, _ := rev["state"].(string)
+			if state != "CHANGES_REQUESTED" || !isOwnBotReview(rev) {
+				continue
+			}
+			id := reviewIDOf(rev)
+			if id <= 0 || id == keepReviewID {
+				continue
+			}
+			dismissPath := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/dismissals", repo, prNumber, id)
+			if _, dCode, dErr := deps.GitHubReq(http.MethodPut, dismissPath, map[string]any{"message": msg, "event": "DISMISS"}); dErr != nil {
+				fmt.Fprintf(stdout, "::warning::could not dismiss stale review %d (%d): %v\n", id, dCode, dErr)
+			}
+		}
+		if len(reviews) < perPage {
+			break
+		}
+	}
 }
 
 func Render(v Verdict, headSHA, model string) string {
@@ -478,10 +563,13 @@ func RunCLI(argv []string, deps Deps, stdout, stderr io.Writer) int {
 			evName = "REQUEST_CHANGES"
 		}
 		path := "/repos/" + *repo + "/pulls/" + strconv.Itoa(pr.Number) + "/reviews"
-		_, code, err := deps.GitHubReq(http.MethodPost, path, map[string]any{"commit_id": pr.Head.SHA, "body": body, "event": evName})
+		resp, code, err := deps.GitHubReq(http.MethodPost, path, map[string]any{"commit_id": pr.Head.SHA, "body": body, "event": evName})
 		if err != nil && evName != "COMMENT" {
 			fmt.Fprintf(stdout, "::warning::%s review rejected (%d); posting the verdict as a comment\n", evName, code)
-			_, _, _ = deps.GitHubReq(http.MethodPost, path, map[string]any{"commit_id": pr.Head.SHA, "body": body, "event": "COMMENT"})
+			resp, _, _ = deps.GitHubReq(http.MethodPost, path, map[string]any{"commit_id": pr.Head.SHA, "body": body, "event": "COMMENT"})
+		}
+		if verdict.Approved() {
+			dismissStaleReviews(deps, *repo, pr.Number, pr.Head.SHA, reviewIDOf(resp), stdout)
 		}
 	}
 	fmt.Fprintf(stdout, "verdict: %s\n", verdict.State)
