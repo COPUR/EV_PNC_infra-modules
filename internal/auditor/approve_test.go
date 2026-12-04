@@ -714,3 +714,100 @@ exit 1
 		t.Fatalf("expected RunApproveCLI exit 1 with failing gh, got %d", exitCode)
 	}
 }
+
+func TestStaleCommitReviewsIgnoredAndLatestEvaluated(t *testing.T) {
+	rev := func(id int64, login, state, commitID, ts string) ReviewItem {
+		var r ReviewItem
+		r.ID = id
+		r.User.Login = login
+		r.State = state
+		r.CommitID = commitID
+		r.SubmittedAt = ts
+		return r
+	}
+
+	t.Run("ignores older commit CHANGES_REQUESTED and keeps latest on headSHA", func(t *testing.T) {
+		reviews := []ReviewItem{
+			rev(1, "github-actions[bot]", "CHANGES_REQUESTED", "oldsha1", "2026-01-01T00:00:00Z"),
+			rev(2, "github-actions[bot]", "APPROVED", "newsha", "2026-01-02T00:00:00Z"),
+			rev(3, "other-bot[bot]", "CHANGES_REQUESTED", "oldsha0", "2026-01-01T00:00:00Z"),
+			// Equal timestamp on headSHA: higher ID wins.
+			rev(10, "alice", "CHANGES_REQUESTED", "newsha", "2026-01-02T01:00:00Z"),
+			rev(11, "alice", "APPROVED", "newsha", "2026-01-02T01:00:00Z"),
+			// COMMENTED on same commit must NOT erase CHANGES_REQUESTED.
+			rev(12, "bob", "CHANGES_REQUESTED", "newsha", "2026-01-02T02:00:00Z"),
+			rev(13, "bob", "COMMENTED", "newsha", "2026-01-02T03:00:00Z"),
+		}
+		states := LatestReviewStatesForHead(reviews, "newsha")
+		if states["github-actions[bot]"] != "APPROVED" {
+			t.Fatalf("expected github-actions[bot] APPROVED, got %v", states)
+		}
+		if _, exists := states["other-bot[bot]"]; exists {
+			t.Fatalf("expected old-commit review from other-bot[bot] ignored, got %v", states)
+		}
+		if states["alice"] != "APPROVED" {
+			t.Fatalf("expected alice APPROVED by latest ID, got %v", states)
+		}
+		if states["bob"] != "CHANGES_REQUESTED" {
+			t.Fatalf("expected bob CHANGES_REQUESTED preserved across COMMENTED, got %v", states)
+		}
+	})
+
+	t.Run("Decide uses Facts.Reviews filtered by HeadSHA", func(t *testing.T) {
+		pol := DefaultPolicy()
+		f := baseFacts()
+		f.HeadSHA = "newsha"
+		f.ReviewStates = nil
+		f.Reviews = []ReviewItem{
+			rev(1, "github-actions[bot]", "CHANGES_REQUESTED", "oldsha", "2026-01-01T00:00:00Z"),
+			rev(2, "github-actions[bot]", "APPROVED", "newsha", "2026-01-02T00:00:00Z"),
+		}
+		if d := Decide(f, pol); d.Verdict != "approve" {
+			t.Fatalf("expected approve when old CHANGES_REQUESTED superseded on newsha, got %+v", d)
+		}
+
+		f.Reviews = append(f.Reviews, rev(3, "alice", "CHANGES_REQUESTED", "newsha", "2026-01-03T00:00:00Z"))
+		if d := Decide(f, pol); d.Verdict != "block" || !strings.Contains(d.Reasons[0], "alice") {
+			t.Fatalf("expected fail-closed block when headSHA has CHANGES_REQUESTED, got %+v", d)
+		}
+	})
+
+	t.Run("gatherWith filters out older commit reviews while blocking on headSHA reviews", func(t *testing.T) {
+		runner := func(args ...string) (int, string, string) {
+			joined := strings.Join(args, " ")
+			switch {
+			case joined == "api repos/COPUR/x/pulls/7":
+				return 0, `{"state":"open","head":{"sha":"headnew","repo":{"full_name":"COPUR/x"}},"base":{"ref":"main","repo":{"full_name":"COPUR/x"}},"user":{"login":"COPUR"},"mergeable_state":"clean"}`, ""
+			case joined == "api repos/COPUR/x":
+				return 0, `{"default_branch":"main"}`, ""
+			case strings.Contains(joined, "/pulls/7/reviews"):
+				if !strings.Contains(joined, "commit_id") {
+					return 1, "", "expected commit_id in jq projection"
+				}
+				return 0, strings.Join([]string{
+					`{"id":10,"user":{"login":"github-actions[bot]"},"state":"CHANGES_REQUESTED","commit_id":"headold","submitted_at":"2026-01-01T00:00:00Z"}`,
+					`{"id":11,"user":{"login":"github-actions[bot]"},"state":"COMMENTED","commit_id":"headnew","submitted_at":"2026-01-02T00:00:00Z"}`,
+				}, "\n"), ""
+			case strings.Contains(joined, "/status"):
+				return 0, `{"statuses":[]}`, ""
+			case strings.Contains(joined, "graphql"):
+				return 0, `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}`, ""
+			default:
+				return 0, "", ""
+			}
+		}
+		facts, err := gatherWith("COPUR/x", 7, "", runner)
+		if err != nil {
+			t.Fatalf("gatherWith failed: %v", err)
+		}
+		if facts.ReviewStates["github-actions[bot]"] == "CHANGES_REQUESTED" {
+			t.Fatalf("expected stale headold CHANGES_REQUESTED ignored, got %v", facts.ReviewStates)
+		}
+		facts.Checks = []CheckRun{{ID: 1, Name: "review / verdict", Status: "completed", Conclusion: "success"}}
+		pol := DefaultPolicy()
+		pol.RequiredChecks = []string{"review / verdict"}
+		if d := Decide(facts, pol); d.Verdict != "approve" {
+			t.Fatalf("expected approve with required checks green and stale old-commit review ignored, got %+v", d)
+		}
+	})
+}

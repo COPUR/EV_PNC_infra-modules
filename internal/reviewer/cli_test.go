@@ -201,3 +201,121 @@ func TestGitHubHTTP(t *testing.T) {
 		t.Fatal("default API URL")
 	}
 }
+
+func TestRunCLIDismissesOwnStaleChangesRequestedOnApprove(t *testing.T) {
+	ev := writeEvent(t, basePR())
+
+	t.Run("dismisses previous bot CHANGES_REQUESTED reviews but spares human and approved reviews", func(t *testing.T) {
+		var dismissed []string
+		var listPaths []string
+		deps := okDeps("approve")
+		deps.GitHubList = func(path string) ([]map[string]any, int, error) {
+			listPaths = append(listPaths, path)
+			return []map[string]any{
+				{
+					"id": float64(101), "state": "CHANGES_REQUESTED", "commit_id": "oldsha1",
+					"user": map[string]any{"login": "github-actions[bot]"},
+					"body": Marker + "\n### CI review: ❌ Changes requested",
+				},
+				{
+					"id": float64(102), "state": "CHANGES_REQUESTED", "commit_id": "oldsha2",
+					"user": map[string]any{"login": "ev-pnc-reviewer[bot]"},
+					"body": Marker + "\n### CI review: ❌ Changes requested",
+				},
+				{
+					"id": float64(103), "state": "CHANGES_REQUESTED", "commit_id": "oldsha1",
+					"user": map[string]any{"login": "alice"},
+					"body": "Human blocking review",
+				},
+				{
+					"id": float64(104), "state": "APPROVED", "commit_id": "oldsha0",
+					"user": map[string]any{"login": "github-actions[bot]"},
+					"body": Marker + "\n### CI review: ✅ Approved",
+				},
+				{
+					"id": float64(999), "state": "CHANGES_REQUESTED", "commit_id": strings.Repeat("h", 40),
+					"user": map[string]any{"login": "github-actions[bot]"},
+					"body": Marker,
+				},
+			}, 200, nil
+		}
+		deps.GitHubReq = func(method, path string, payload any) (map[string]any, int, error) {
+			if method == http.MethodGet {
+				return nil, 404, errors.New("not found")
+			}
+			if method == http.MethodPost && strings.HasSuffix(path, "/reviews") {
+				return map[string]any{"id": float64(999)}, 200, nil
+			}
+			if method == http.MethodPut && strings.HasSuffix(path, "/dismissals") {
+				dismissed = append(dismissed, path)
+				if strings.Contains(path, "/102/") {
+					return nil, 422, errors.New("already dismissed")
+				}
+				return map[string]any{"state": "DISMISSED"}, 200, nil
+			}
+			return nil, 400, errors.New("unexpected")
+		}
+
+		var out, errB bytes.Buffer
+		rc := RunCLI([]string{"--event", ev, "--repo", "COPUR/x"}, deps, &out, &errB)
+		if rc != 0 {
+			t.Fatalf("expected rc=0, got %d out=%s err=%s", rc, out.String(), errB.String())
+		}
+		got := strings.Join(dismissed, ",")
+		if !strings.Contains(got, "/repos/COPUR/x/pulls/3/reviews/101/dismissals") ||
+			!strings.Contains(got, "/repos/COPUR/x/pulls/3/reviews/102/dismissals") {
+			t.Fatalf("expected bot reviews 101 and 102 dismissed, got %v", dismissed)
+		}
+		if strings.Contains(got, "/103/") || strings.Contains(got, "/104/") || strings.Contains(got, "/999/") {
+			t.Fatalf("unexpectedly dismissed human/approved/new review: %v", dismissed)
+		}
+		if len(listPaths) == 0 || !strings.Contains(listPaths[0], "/repos/COPUR/x/pulls/3/reviews") {
+			t.Fatalf("expected review list call, got %v", listPaths)
+		}
+		if !strings.Contains(out.String(), "::warning::could not dismiss stale review 102") {
+			t.Fatalf("expected warning for failed dismissal 102, got %s", out.String())
+		}
+	})
+
+	t.Run("does not dismiss previous reviews when verdict is request_changes or needs_human", func(t *testing.T) {
+		for _, v := range []string{"request_changes"} {
+			dismissCalls := 0
+			deps := okDeps(v)
+			deps.GitHubList = func(string) ([]map[string]any, int, error) {
+				dismissCalls++
+				return nil, 200, nil
+			}
+			deps.GitHubReq = func(string, string, any) (map[string]any, int, error) {
+				return nil, 200, nil
+			}
+			var out, errB bytes.Buffer
+			if rc := RunCLI([]string{"--event", ev, "--repo", "COPUR/x"}, deps, &out, &errB); rc != 1 || dismissCalls != 0 {
+				t.Fatalf("verdict=%s rc=%d dismissCalls=%d", v, rc, dismissCalls)
+			}
+		}
+	})
+}
+
+func TestGitHubHTTPListAndDefaultDeps(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/o/r/pulls/1/reviews" {
+			_, _ = io.WriteString(w, `[{"id":55,"state":"CHANGES_REQUESTED"}]`)
+			return
+		}
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	t.Setenv("GITHUB_TOKEN", "tok")
+
+	items, code, err := githubHTTPList("/repos/o/r/pulls/1/reviews?per_page=100&page=1")
+	if err != nil || code != 200 || len(items) != 1 || items[0]["id"].(float64) != 55 {
+		t.Fatalf("githubHTTPList failed: items=%v code=%d err=%v", items, code, err)
+	}
+	if _, code, err := githubHTTPList("/fail"); err == nil || code != 500 {
+		t.Fatalf("expected error on 500, got code=%d err=%v", code, err)
+	}
+	if DefaultDeps().GitHubList == nil {
+		t.Fatal("DefaultDeps.GitHubList must be populated")
+	}
+}
