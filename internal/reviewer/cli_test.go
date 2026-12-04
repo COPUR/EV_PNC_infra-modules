@@ -233,6 +233,11 @@ func TestRunCLIDismissesOwnStaleChangesRequestedOnApprove(t *testing.T) {
 					"body": Marker + "\n### CI review: ✅ Approved",
 				},
 				{
+					"id": float64(105), "state": "CHANGES_REQUESTED", "commit_id": "oldsha1",
+					"user": map[string]any{"login": "github-actions[bot]"},
+					"body": "Unrelated workflow scanner finding",
+				},
+				{
 					"id": float64(999), "state": "CHANGES_REQUESTED", "commit_id": strings.Repeat("h", 40),
 					"user": map[string]any{"login": "github-actions[bot]"},
 					"body": Marker,
@@ -266,7 +271,7 @@ func TestRunCLIDismissesOwnStaleChangesRequestedOnApprove(t *testing.T) {
 			!strings.Contains(got, "/repos/COPUR/x/pulls/3/reviews/102/dismissals") {
 			t.Fatalf("expected bot reviews 101 and 102 dismissed, got %v", dismissed)
 		}
-		if strings.Contains(got, "/103/") || strings.Contains(got, "/104/") || strings.Contains(got, "/999/") {
+		if strings.Contains(got, "/103/") || strings.Contains(got, "/104/") || strings.Contains(got, "/105/") || strings.Contains(got, "/999/") {
 			t.Fatalf("unexpectedly dismissed human/approved/new review: %v", dismissed)
 		}
 		if len(listPaths) == 0 || !strings.Contains(listPaths[0], "/repos/COPUR/x/pulls/3/reviews") {

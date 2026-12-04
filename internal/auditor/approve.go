@@ -360,9 +360,10 @@ func LatestReviewStates(reviews []ReviewItem) map[string]string {
 }
 
 // LatestReviewStatesForHead computes the latest effective review state per
-// reviewer for headSHA. Reviews explicitly tied to an older commit_id are
-// ignored so stale CHANGES_REQUESTED reviews on superseded commits do not block
-// a newer head commit.
+// reviewer for headSHA. Automation ([bot]) reviews explicitly tied to an older
+// commit_id are ignored so stale bot CHANGES_REQUESTED reviews do not block a
+// newer head commit, while human CHANGES_REQUESTED reviews remain sticky until
+// that reviewer approves or their review is dismissed.
 func LatestReviewStatesForHead(reviews []ReviewItem, headSHA string) map[string]string {
 	sorted := append([]ReviewItem(nil), reviews...)
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -373,12 +374,12 @@ func LatestReviewStatesForHead(reviews []ReviewItem, headSHA string) map[string]
 	})
 	states := map[string]string{}
 	for _, r := range sorted {
-		if headSHA != "" && r.CommitID != "" && r.CommitID != headSHA {
-			continue
-		}
 		user := r.User.Login
 		if user == "" {
 			user = "?"
+		}
+		if strings.HasSuffix(user, "[bot]") && headSHA != "" && r.CommitID != "" && r.CommitID != headSHA {
+			continue
 		}
 		switch r.State {
 		case "COMMENTED":

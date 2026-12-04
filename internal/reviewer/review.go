@@ -369,10 +369,8 @@ func isOwnBotReview(rev map[string]any) bool {
 	body, _ := rev["body"].(string)
 	user, _ := rev["user"].(map[string]any)
 	login, _ := user["login"].(string)
-	if login == "github-actions[bot]" {
-		return true
-	}
-	return strings.HasSuffix(login, "[bot]") && strings.Contains(body, Marker)
+	isBot := login == "github-actions[bot]" || strings.HasSuffix(login, "[bot]")
+	return isBot && strings.Contains(body, Marker)
 }
 
 func reviewIDOf(rev map[string]any) int64 {
@@ -394,7 +392,7 @@ func dismissStaleReviews(deps Deps, repo string, prNumber int, headSHA string, k
 	}
 	const perPage = 100
 	msg := fmt.Sprintf("Superseded by CI reviewer approval on commit %s", shortCommit(headSHA))
-	for page := 1; page <= 10; page++ {
+	for page := 1; ; page++ {
 		listPath := fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=%d&page=%d", repo, prNumber, perPage, page)
 		reviews, code, err := deps.GitHubList(listPath)
 		if err != nil {

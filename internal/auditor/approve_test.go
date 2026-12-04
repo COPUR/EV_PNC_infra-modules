@@ -766,9 +766,15 @@ func TestStaleCommitReviewsIgnoredAndLatestEvaluated(t *testing.T) {
 			t.Fatalf("expected approve when old CHANGES_REQUESTED superseded on newsha, got %+v", d)
 		}
 
-		f.Reviews = append(f.Reviews, rev(3, "alice", "CHANGES_REQUESTED", "newsha", "2026-01-03T00:00:00Z"))
+		f.Reviews = append(f.Reviews, rev(3, "alice", "CHANGES_REQUESTED", "oldsha", "2026-01-03T00:00:00Z"))
 		if d := Decide(f, pol); d.Verdict != "block" || !strings.Contains(d.Reasons[0], "alice") {
-			t.Fatalf("expected fail-closed block when headSHA has CHANGES_REQUESTED, got %+v", d)
+			t.Fatalf("expected fail-closed block when human CHANGES_REQUESTED on older commit is not dismissed/approved, got %+v", d)
+		}
+
+		// When the same human later approves on newsha, only the latest review per reviewer counts.
+		f.Reviews = append(f.Reviews, rev(4, "alice", "APPROVED", "newsha", "2026-01-04T00:00:00Z"))
+		if d := Decide(f, pol); d.Verdict != "approve" {
+			t.Fatalf("expected approve after human later approved on newsha, got %+v", d)
 		}
 	})
 
