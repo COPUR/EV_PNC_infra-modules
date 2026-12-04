@@ -56,6 +56,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Fetch PR base commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if [ -n "$GH_TOKEN" ]; then
+              git -c 'credential.helper=!f() { echo "username=x-access-token"; echo "password=${GH_TOKEN}"; }; f' \
+                fetch --no-tags origin "$BASE_SHA" \
+              || git -c 'credential.helper=!f() { echo "username=x-access-token"; echo "password=${GH_TOKEN}"; }; f' \
+                fetch --no-tags origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            else
+              git fetch --no-tags origin "$BASE_SHA" \
+              || git fetch --no-tags origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            fi
+          fi
+
       - name: Check out the reviewer
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
