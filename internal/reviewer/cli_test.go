@@ -201,3 +201,20 @@ func TestGitHubHTTP(t *testing.T) {
 		t.Fatal("default API URL")
 	}
 }
+
+func TestRunCLIFailsClosedOnBannedModelAlias(t *testing.T) {
+	ev := writeEvent(t, basePR())
+	for _, banned := range []string{"gemini-2.5-flash", "gemini-flash-latest", "gemini-3-flash-preview"} {
+		calledModel := false
+		deps := okDeps("approve")
+		deps.AskModel = func(_, _ string, _ map[string]any, _ string) (ModelResult, error) {
+			calledModel = true
+			return ModelResult{Verdict: "approve", Summary: "ok"}, nil
+		}
+		var out, errB bytes.Buffer
+		rc := RunCLI([]string{"--event", ev, "--repo", "COPUR/x", "--no-post", "--model", banned}, deps, &out, &errB)
+		if rc != 1 || calledModel || !strings.Contains(out.String(), "verdict: request_changes") {
+			t.Fatalf("banned model %q expected fail-closed rc=1 without AskModel call, got rc=%d called=%v out=%s", banned, rc, calledModel, out.String())
+		}
+	}
+}

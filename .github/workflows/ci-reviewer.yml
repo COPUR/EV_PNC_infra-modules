@@ -8,9 +8,9 @@ on:
         type: string
         default: main
       model:
-        description: Gemini model that reviews the diff, or a comma-separated list tried in order when a model is busy or out of quota
+        description: Gemini model that reviews the diff (pinned to gemini-3.8-flash; retired gemini-2.5-* and *-latest/*-preview aliases are rejected)
         type: string
-        default: gemini-3-flash-preview,gemini-flash-latest,gemini-2.5-flash
+        default: gemini-3.8-flash
       effort:
         description: Review effort (low, medium, high, xhigh, max)
         type: string

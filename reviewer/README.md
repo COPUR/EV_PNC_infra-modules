@@ -23,7 +23,7 @@ The first gate that fails decides; the cheap ones run before any model call.
 | 2 | Title is not a conventional commit (`type(scope): subject`), or lacks the requirement ID set by `req-id-pattern` | changes requested |
 | 3 | PR touches a gate file: `.github/**`, `CODEOWNERS`, `.gitleaks.toml`, `.auditor-allow`, `reviewer/**`, `auditor/**`, plus `protected-paths` | needs a human: the owner reviews and merges |
 | 4 | Diff larger than `max-diff-chars` (400k by default) | needs a human (the diff is never truncated) |
-| 5 | Gemini (`gemini-3-flash-preview`, then `gemini-flash-latest`, then `gemini-2.5-flash` when one is busy; input `model`; effort `high` maps to thinking level `high`) reviews the diff: correctness, security and KVKK/PCI, design smells, tests, docs consistency | approve only with no blocker or major finding |
+| 5 | Gemini (`gemini-3.8-flash`; input `model`; effort `high` maps to thinking level `high`) reviews the diff: correctness, security and KVKK/PCI, design smells, tests, docs consistency | approve only with no blocker or major finding |
 
 Rules the model cannot override: any blocker or major finding means changes requested, whatever verdict the model
 returned; any error (API, refusal, timeout, bad output) means changes requested. The PR text and diff are passed as
