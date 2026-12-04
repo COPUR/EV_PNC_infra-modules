@@ -23,7 +23,7 @@ The first gate that fails decides; the cheap ones run before any model call.
 | 2 | Title is not a conventional commit (`type(scope): subject`), or lacks the requirement ID set by `req-id-pattern` | changes requested |
 | 3 | PR touches a gate file: `.github/**`, `CODEOWNERS`, `.gitleaks.toml`, `.auditor-allow`, `reviewer/**`, `auditor/**`, plus `protected-paths` | needs a human: the owner reviews and merges |
 | 4 | Diff larger than `max-diff-chars` (400k by default) | needs a human (the diff is never truncated) |
-| 5 | Claude (`claude-opus-5-5`, effort `high`) reviews the diff: correctness, security and KVKK/PCI, design smells, tests, docs consistency | approve only with no blocker or major finding |
+| 5 | Gemini (`gemini-3-flash-preview`, then `gemini-flash-latest`, then `gemini-2.5-flash` when one is busy; input `model`; effort `high` maps to thinking level `high`) reviews the diff: correctness, security and KVKK/PCI, design smells, tests, docs consistency | approve only with no blocker or major finding |
 
 Rules the model cannot override: any blocker or major finding means changes requested, whatever verdict the model
 returned; any error (API, refusal, timeout, bad output) means changes requested. The PR text and diff are passed as
@@ -37,7 +37,7 @@ push re-runs the review; with `dismiss_stale_reviews` the old approval no longer
 1. Copy `templates/review-caller.yml` to `.github/workflows/review.yml`. Replace `__HUB_SHA__` (both places) with the
    commit of this repository to pin, and `__REQ_ID_PATTERN__` with `RC-[0-9]+` in EV_PnC_Consent_* repositories or an
    empty string elsewhere.
-2. Add the repository secret `ANTHROPIC_API_KEY` (Settings → Secrets and variables → Actions).
+2. Add the repository secret `GEMINI_API_KEY` (Settings → Secrets and variables → Actions) and pass it as `gemini-api-key` (see `templates/review-caller.yml`). The old `ANTHROPIC_API_KEY` secret is no longer read.
 3. Settings → Actions → General → Workflow permissions: tick **Allow GitHub Actions to create and approve pull
    requests**, so the reviewer's approval is a real approving review.
 4. Merge the caller PR yourself (it touches `.github/**`, so the reviewer will not approve it).

@@ -20,7 +20,7 @@ func basePR() PRPayload {
 }
 
 func baseCfg() Config {
-	return Config{Repo: "COPUR/EV_PNC_docs", Model: "claude-opus-5-5", Effort: "high", MaxDiffChars: 400000}
+	return Config{Repo: "COPUR/EV_PNC_docs", Model: "gemini-pro-latest", Effort: "high", MaxDiffChars: 400000}
 }
 
 func TestReviewerDeterministicGates(t *testing.T) {
@@ -53,13 +53,13 @@ func TestReviewerDeterministicGates(t *testing.T) {
 }
 
 func TestDecideAndCLI(t *testing.T) {
-	calledClaude := false
+	calledModel := false
 	stubDeps := Deps{
 		ChangedPaths:   func(_, _ string) ([]string, error) { return []string{"docs/a.md"}, nil },
 		DiffText:       func(_, _ string) (string, error) { return "diff", nil },
 		CommitSubjects: func(_, _ string) ([]string, error) { return []string{"docs: a"}, nil },
-		AskClaude: func(_, _ string, _ map[string]any, _ string) (ModelResult, error) {
-			calledClaude = true
+		AskModel: func(_, _ string, _ map[string]any, _ string) (ModelResult, error) {
+			calledModel = true
 			return ModelResult{Verdict: "approve", Summary: "ok"}, nil
 		},
 	}
@@ -67,26 +67,26 @@ func TestDecideAndCLI(t *testing.T) {
 	p := basePR()
 	p.Draft = true
 	v, _, _ := Decide(baseCfg(), p, stubDeps)
-	if v.State != "pending" || calledClaude {
+	if v.State != "pending" || calledModel {
 		t.Fatalf("draft should not invoke Claude: %+v", v)
 	}
 
 	p = basePR()
 	p.Title = "Add stuff"
 	v, _, _ = Decide(baseCfg(), p, stubDeps)
-	if v.State != "request_changes" || calledClaude {
+	if v.State != "request_changes" || calledModel {
 		t.Fatalf("bad title should not invoke Claude: %+v", v)
 	}
 
 	depsGate := stubDeps
 	depsGate.ChangedPaths = func(_, _ string) ([]string, error) { return []string{".github/workflows/x.yml"}, nil }
 	v, _, _ = Decide(baseCfg(), basePR(), depsGate)
-	if v.State != "needs_human" || calledClaude {
+	if v.State != "needs_human" || calledModel {
 		t.Fatalf("protected file should not invoke Claude: %+v", v)
 	}
 
 	v, m, _ := Decide(baseCfg(), basePR(), stubDeps)
-	if !v.Approved() || !calledClaude || m != "claude-opus-5-5" {
+	if !v.Approved() || !calledModel || m != "gemini-pro-latest" {
 		t.Fatalf("clean review failed: %+v model=%s", v, m)
 	}
 

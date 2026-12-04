@@ -22,4 +22,4 @@ jobs:
       reviewer-ref: __HUB_SHA__ # same commit as above; selects the reviewer script
       req-id-pattern: "__REQ_ID_PATTERN__" # e.g. RC-[0-9]+ in EV_PnC_Consent_* repos, empty elsewhere
     secrets:
-      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+      gemini-api-key: ${{ secrets.GEMINI_API_KEY }}

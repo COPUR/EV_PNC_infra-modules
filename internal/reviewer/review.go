@@ -97,13 +97,14 @@ type ModelResult struct {
 	Verdict  string          `json:"verdict"`
 	Summary  string          `json:"summary"`
 	Findings []ReviewFinding `json:"findings"`
+	Model    string          `json:"-"` // the model that answered (set by the client)
 }
 
 type Deps struct {
 	ChangedPaths   func(base, head string) ([]string, error)
 	DiffText       func(base, head string) (string, error)
 	CommitSubjects func(base, head string) ([]string, error)
-	AskClaude      func(model, effort string, meta map[string]any, diff string) (ModelResult, error)
+	AskModel       func(model, effort string, meta map[string]any, diff string) (ModelResult, error)
 	GitHubReq      func(method, path string, payload any) (map[string]any, int, error)
 }
 
@@ -112,7 +113,7 @@ func DefaultDeps() Deps {
 		ChangedPaths:   gitChangedPaths,
 		DiffText:       gitDiffText,
 		CommitSubjects: gitCommitSubjects,
-		AskClaude:      askClaudeHTTP,
+		AskModel:       askGeminiHTTP,
 		GitHubReq:      githubHTTP,
 	}
 }
@@ -182,8 +183,13 @@ func EnforcePolicy(modelVerdict string, findings []ReviewFinding) string {
 	return "request_changes"
 }
 
+// gitRun runs git in the pull request checkout. The CI job starts the reviewer with
+// `go -C .reviewer-src run`, so the process directory is the reviewer checkout, which does not
+// hold the PR's base and head commits; GITHUB_WORKSPACE points at the PR checkout.
 func gitRun(args ...string) (string, error) {
-	out, err := exec.Command("git", args...).Output()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = os.Getenv("GITHUB_WORKSPACE")
+	out, err := cmd.Output()
 	return string(out), err
 }
 
@@ -225,100 +231,15 @@ func BuildUserMessage(meta map[string]any, diff string) string {
 		meta["repo"], meta["title"], meta["body"], strings.Join(commits, "\n"), diff)
 }
 
-func askClaudeHTTP(model, effort string, meta map[string]any, diff string) (ModelResult, error) {
-	apiKey := os.Getenv("ANTHROPIC_API_KEY")
-	if apiKey == "" {
-		return ModelResult{}, fmt.Errorf("ANTHROPIC_API_KEY is not set")
+func defaultGitHubAPI() string {
+	if api := os.Getenv("GITHUB_API_URL"); api != "" {
+		return api
 	}
-	schema := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"verdict": map[string]any{"type": "string", "enum": []string{"approve", "request_changes"}},
-			"summary": map[string]any{"type": "string"},
-			"findings": map[string]any{
-				"type": "array",
-				"items": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"severity": map[string]any{"type": "string", "enum": []string{"blocker", "major", "minor", "nit"}},
-						"path":     map[string]any{"type": "string"},
-						"line":     map[string]any{"type": []string{"integer", "null"}},
-						"title":    map[string]any{"type": "string"},
-						"evidence": map[string]any{"type": "string"},
-						"fix":      map[string]any{"type": "string"},
-					},
-					"required":             []string{"severity", "path", "line", "title", "evidence", "fix"},
-					"additionalProperties": false,
-				},
-			},
-		},
-		"required":             []string{"verdict", "summary", "findings"},
-		"additionalProperties": false,
-	}
-	payload := map[string]any{
-		"model":      model,
-		"max_tokens": 16000,
-		"system":     SystemPrompt,
-		"messages":   []map[string]any{{"role": "user", "content": BuildUserMessage(meta, diff)}},
-		"output_config": map[string]any{
-			"effort": effort,
-			"format": map[string]any{"type": "json_schema", "schema": schema},
-		},
-	}
-	b, _ := json.Marshal(payload)
-	req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", bytes.NewReader(b))
-	if err != nil {
-		return ModelResult{}, err
-	}
-	req.Header.Set("x-api-key", apiKey)
-	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("content-type", "application/json")
-	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return ModelResult{}, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return ModelResult{}, err
-	}
-	if resp.StatusCode >= 300 {
-		return ModelResult{}, fmt.Errorf("anthropic HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var ar struct {
-		StopReason string `json:"stop_reason"`
-		Content    []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if err := json.Unmarshal(body, &ar); err != nil {
-		return ModelResult{}, err
-	}
-	if ar.StopReason == "refusal" {
-		return ModelResult{}, fmt.Errorf("the model declined to review this change")
-	}
-	if ar.StopReason == "max_tokens" {
-		return ModelResult{}, fmt.Errorf("the review hit max_tokens before finishing")
-	}
-	for _, blk := range ar.Content {
-		if blk.Type == "text" {
-			var res ModelResult
-			if err := json.Unmarshal([]byte(blk.Text), &res); err != nil {
-				return ModelResult{}, err
-			}
-			return res, nil
-		}
-	}
-	return ModelResult{}, fmt.Errorf("no text block in model response")
+	return "https://api.github.com"
 }
 
 func githubHTTP(method, path string, payload any) (map[string]any, int, error) {
-	api := os.Getenv("GITHUB_API_URL")
-	if api == "" {
-		api = "https://api.github.com"
-	}
+	api := defaultGitHubAPI()
 	var bodyReader io.Reader
 	if payload != nil {
 		b, _ := json.Marshal(payload)
@@ -431,11 +352,15 @@ func Decide(cfg Config, pr PRPayload, deps Deps) (Verdict, string, error) {
 		return Verdict{}, "", err
 	}
 	meta := map[string]any{"repo": cfg.Repo, "title": pr.Title, "body": pr.Body, "commits": commits}
-	res, err := deps.AskClaude(cfg.Model, cfg.Effort, meta, diff)
+	res, err := deps.AskModel(cfg.Model, cfg.Effort, meta, diff)
 	if err != nil {
 		return Verdict{}, "", err
 	}
-	return Verdict{State: EnforcePolicy(res.Verdict, res.Findings), Summary: res.Summary, Findings: res.Findings}, cfg.Model, nil
+	used := cfg.Model
+	if res.Model != "" {
+		used = res.Model
+	}
+	return Verdict{State: EnforcePolicy(res.Verdict, res.Findings), Summary: res.Summary, Findings: res.Findings}, used, nil
 }
 
 func RunCLI(argv []string, deps Deps, stdout, stderr io.Writer) int {
@@ -443,7 +368,7 @@ func RunCLI(argv []string, deps Deps, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	repo := fs.String("repo", os.Getenv("GITHUB_REPOSITORY"), "owner/repo")
 	eventPath := fs.String("event", os.Getenv("GITHUB_EVENT_PATH"), "event JSON path")
-	model := fs.String("model", "claude-opus-5-5", "Claude model")
+	model := fs.String("model", DefaultModel, "Gemini model, or a comma-separated fallback list")
 	effort := fs.String("effort", "high", "reasoning effort")
 	reqPat := fs.String("req-id-pattern", "", "requirement ID regex")
 	protPaths := fs.String("protected-paths", "", "extra protected globs")
