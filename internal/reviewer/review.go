@@ -190,6 +190,7 @@ func EnforcePolicy(modelVerdict string, findings []ReviewFinding) string {
 func gitRun(args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = os.Getenv("GITHUB_WORKSPACE")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
@@ -215,6 +216,9 @@ func gitFetch(args ...string) error {
 func gitEnsureCommit(rev string) error {
 	if rev == "" {
 		return nil
+	}
+	if strings.HasPrefix(rev, "-") {
+		return fmt.Errorf("invalid git revision %q", rev)
 	}
 	if _, err := gitRun("cat-file", "-e", rev+"^{commit}"); err == nil {
 		return nil

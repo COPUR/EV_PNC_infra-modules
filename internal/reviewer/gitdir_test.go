@@ -170,4 +170,7 @@ func TestGitCommandsFetchFallbackAndTokenEnv(t *testing.T) {
 	if err := gitEnsureCommit(""); err != nil {
 		t.Fatalf("empty rev should be no-op, got %v", err)
 	}
+	if err := gitEnsureCommit("--upload-pack=bad"); err == nil {
+		t.Fatal("expected flag-like revision to be rejected")
+	}
 }
