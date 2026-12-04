@@ -3,6 +3,7 @@ package reviewer
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -189,11 +190,63 @@ func EnforcePolicy(modelVerdict string, findings []ReviewFinding) string {
 func gitRun(args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = os.Getenv("GITHUB_WORKSPACE")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.Output()
-	return string(out), err
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return string(out), fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+		}
+		return string(out), err
+	}
+	return string(out), nil
+}
+
+func gitFetch(args ...string) error {
+	var full []string
+	if os.Getenv("GITHUB_TOKEN") != "" {
+		full = append(full, "-c", `credential.helper=!f() { echo "username=x-access-token"; echo "password=${GITHUB_TOKEN}"; }; f`)
+	}
+	full = append(full, "fetch", "--no-tags")
+	full = append(full, args...)
+	_, err := gitRun(full...)
+	return err
+}
+
+func gitEnsureCommit(rev string) error {
+	if rev == "" {
+		return nil
+	}
+	if strings.HasPrefix(rev, "-") {
+		return fmt.Errorf("invalid git revision %q", rev)
+	}
+	if _, err := gitRun("cat-file", "-e", rev+"^{commit}"); err == nil {
+		return nil
+	}
+	if err := gitFetch("origin", rev); err == nil {
+		if _, err := gitRun("cat-file", "-e", rev+"^{commit}"); err == nil {
+			return nil
+		}
+	}
+	if err := gitFetch("origin"); err == nil {
+		if _, err := gitRun("cat-file", "-e", rev+"^{commit}"); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("git commit %s is not available locally and could not be fetched", rev)
+}
+
+func gitEnsureRange(base, head string) error {
+	if err := gitEnsureCommit(base); err != nil {
+		return err
+	}
+	return gitEnsureCommit(head)
 }
 
 func gitChangedPaths(base, head string) ([]string, error) {
+	if err := gitEnsureRange(base, head); err != nil {
+		return nil, err
+	}
 	out, err := gitRun("diff", "--name-only", "-z", "--no-renames", base+"..."+head)
 	if err != nil {
 		return nil, err
@@ -208,10 +261,16 @@ func gitChangedPaths(base, head string) ([]string, error) {
 }
 
 func gitDiffText(base, head string) (string, error) {
+	if err := gitEnsureRange(base, head); err != nil {
+		return "", err
+	}
 	return gitRun("diff", "--no-color", "--unified=5", base+"..."+head)
 }
 
 func gitCommitSubjects(base, head string) ([]string, error) {
+	if err := gitEnsureRange(base, head); err != nil {
+		return nil, err
+	}
 	out, err := gitRun("log", "--format=%s", base+".."+head)
 	if err != nil {
 		return nil, err
