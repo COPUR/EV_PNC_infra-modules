@@ -1,9 +1,11 @@
 package auditor
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -223,4 +225,45 @@ jobs:
 			t.Fatalf("expected artifact/zero-python/redis findings, got %v", got)
 		}
 	})
+}
+
+func TestAuditCLISizeTerraformAndReports(t *testing.T) {
+	f := baseFiles()
+	f["infra/sg.tf"] = "resource \"aws_security_group\" \"s\" {\n  ingress {\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n}\n"
+	f["big.bin"] = strings.Repeat("x", 2048)
+	root := makeTempRepo(t, f)
+
+	jsonOut := filepath.Join(t.TempDir(), "report.json")
+	summaryOut := filepath.Join(t.TempDir(), "summary.md")
+	t.Setenv("GITHUB_STEP_SUMMARY", summaryOut)
+
+	var out, errBuf bytes.Buffer
+	rc := RunAuditCLI([]string{
+		"--root", root,
+		"--public", "true",
+		"--forbid-python", "true",
+		"--max-file-mb", "0.001",
+		"--json", jsonOut,
+	}, &out, &errBuf)
+	if rc != 1 {
+		t.Fatalf("expected rc=1 with large-file error, got %d; out=%s err=%s", rc, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "terraform-open-ingress") || !strings.Contains(out.String(), "large-file") {
+		t.Fatalf("expected terraform and large-file findings, got %s", out.String())
+	}
+
+	// Clean repo returns rc=0 with No findings.
+	cleanRoot := makeTempRepo(t, baseFiles())
+	out.Reset()
+	errBuf.Reset()
+	if rcClean := RunAuditCLI([]string{"--root", cleanRoot, "--json", filepath.Join(t.TempDir(), "clean.json")}, &out, &errBuf); rcClean != 0 || !strings.Contains(out.String(), "No findings.") {
+		t.Fatalf("expected clean repo rc=0, got %d out=%s err=%s", rcClean, out.String(), errBuf.String())
+	}
+
+	// Missing repo root triggers exit 2.
+	out.Reset()
+	errBuf.Reset()
+	if rc2 := RunAuditCLI([]string{"--root", filepath.Join(t.TempDir(), "missing")}, &out, &errBuf); rc2 != 2 {
+		t.Fatalf("expected exit 2 on invalid root, got %d", rc2)
+	}
 }

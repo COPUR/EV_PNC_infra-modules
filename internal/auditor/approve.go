@@ -38,6 +38,7 @@ type Policy struct {
 	MaxLines       int
 	Sensitive      []string
 	HoldLabels     []string
+	RequiredChecks []string
 }
 
 func DefaultPolicy() Policy {
@@ -61,6 +62,7 @@ type PRFile struct {
 }
 
 type CheckRun struct {
+	ID         int64  `json:"id,omitempty"`
 	Name       string `json:"name"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
@@ -220,28 +222,10 @@ func Decide(facts Facts, policy Policy) Decision {
 		wait = append(wait, "GitHub has not computed mergeability yet")
 	}
 
-	for _, c := range facts.Checks {
-		if c.Status != "completed" {
-			wait = append(wait, fmt.Sprintf("check `%s` is %s", c.Name, c.Status))
-		} else if c.Conclusion == "action_required" {
-			hold = append(hold, fmt.Sprintf("check `%s` needs approval", c.Name))
-		} else if !okConclusions[c.Conclusion] {
-			block = append(block, fmt.Sprintf("check `%s` %s", c.Name, c.Conclusion))
-		}
-	}
-	for _, s := range facts.Statuses {
-		if s.Context == StatusContext {
-			continue
-		}
-		if s.State == "failure" || s.State == "error" {
-			block = append(block, fmt.Sprintf("status `%s` %s", s.Context, s.State))
-		} else if s.State == "pending" {
-			wait = append(wait, fmt.Sprintf("status `%s` is pending", s.Context))
-		}
-	}
-	if len(facts.Checks) == 0 && len(facts.Statuses) == 0 {
-		wait = append(wait, "no checks reported on the head commit yet")
-	}
+	cWait, cHold, cBlock := evaluateChecks(facts.Checks, facts.Statuses, policy.RequiredChecks)
+	wait = append(wait, cWait...)
+	hold = append(hold, cHold...)
+	block = append(block, cBlock...)
 	if len(block) > 0 {
 		return Decision{Verdict: "block", Reasons: append(block, hold...)}
 	}
@@ -252,6 +236,91 @@ func Decide(facts Facts, policy Policy) Decision {
 		return Decision{Verdict: "wait", Reasons: wait}
 	}
 	return Decision{Verdict: "approve", Reasons: []string{"all gates green, no sensitive paths, within size limits"}}
+}
+
+func latestCheckRuns(runs []CheckRun) []CheckRun {
+	order := make([]string, 0, len(runs))
+	latest := make(map[string]CheckRun, len(runs))
+	for _, c := range runs {
+		prev, exists := latest[c.Name]
+		if !exists {
+			order = append(order, c.Name)
+			latest[c.Name] = c
+			continue
+		}
+		if (c.ID > 0 && c.ID >= prev.ID) || (c.ID == 0 && prev.ID == 0) {
+			latest[c.Name] = c
+		}
+	}
+	out := make([]CheckRun, 0, len(order))
+	for _, name := range order {
+		out = append(out, latest[name])
+	}
+	return out
+}
+
+func evaluateChecks(checks []CheckRun, statuses []CommitStatus, requiredChecks []string) (wait, hold, block []string) {
+	latest := latestCheckRuns(checks)
+	req := parseCommaList(strings.Join(requiredChecks, ","))
+	if len(req) > 0 {
+		checkByName := make(map[string]CheckRun, len(latest))
+		for _, c := range latest {
+			checkByName[c.Name] = c
+		}
+		statusByContext := make(map[string]CommitStatus, len(statuses))
+		for _, s := range statuses {
+			if s.Context == StatusContext {
+				continue
+			}
+			statusByContext[s.Context] = s
+		}
+		for _, name := range req {
+			if c, ok := checkByName[name]; ok {
+				if c.Status != "completed" {
+					wait = append(wait, fmt.Sprintf("check `%s` is %s", c.Name, c.Status))
+				} else if c.Conclusion == "action_required" {
+					hold = append(hold, fmt.Sprintf("check `%s` needs approval", c.Name))
+				} else if !okConclusions[c.Conclusion] {
+					block = append(block, fmt.Sprintf("check `%s` %s", c.Name, c.Conclusion))
+				}
+				continue
+			}
+			if s, ok := statusByContext[name]; ok {
+				if s.State == "failure" || s.State == "error" {
+					block = append(block, fmt.Sprintf("status `%s` %s", s.Context, s.State))
+				} else if s.State == "pending" {
+					wait = append(wait, fmt.Sprintf("status `%s` is pending", s.Context))
+				}
+				continue
+			}
+			wait = append(wait, fmt.Sprintf("required check `%s` has not reported yet", name))
+		}
+		return wait, hold, block
+	}
+
+	for _, c := range latest {
+		if c.Status != "completed" {
+			wait = append(wait, fmt.Sprintf("check `%s` is %s", c.Name, c.Status))
+		} else if c.Conclusion == "action_required" {
+			hold = append(hold, fmt.Sprintf("check `%s` needs approval", c.Name))
+		} else if !okConclusions[c.Conclusion] {
+			block = append(block, fmt.Sprintf("check `%s` %s", c.Name, c.Conclusion))
+		}
+	}
+	for _, s := range statuses {
+		if s.Context == StatusContext {
+			continue
+		}
+		if s.State == "failure" || s.State == "error" {
+			block = append(block, fmt.Sprintf("status `%s` %s", s.Context, s.State))
+		} else if s.State == "pending" {
+			wait = append(wait, fmt.Sprintf("status `%s` is pending", s.Context))
+		}
+	}
+	if len(checks) == 0 && len(statuses) == 0 {
+		wait = append(wait, "no checks reported on the head commit yet")
+	}
+	return wait, hold, block
 }
 
 func ParseStream(text string) ([]json.RawMessage, error) {
@@ -351,17 +420,20 @@ func MergePR(repo string, pr int, sha, method string, attempts int, delay time.D
 	return false, last
 }
 
-func ghMust(args ...string) (string, error) {
-	rc, out, errText := defaultRunner(args...)
+func ghMustWith(run CmdRunner, args ...string) (string, error) {
+	if run == nil {
+		run = defaultRunner
+	}
+	rc, out, errText := run(args...)
 	if rc != 0 {
 		return "", fmt.Errorf("gh %v failed (%d): %s", args, rc, strings.TrimSpace(errText))
 	}
 	return out, nil
 }
 
-func gather(repo string, pr int, runID string) (Facts, error) {
+func gatherWith(repo string, pr int, runID string, run CmdRunner) (Facts, error) {
 	owner, name, _ := strings.Cut(repo, "/")
-	prRaw, err := ghMust("api", fmt.Sprintf("repos/%s/pulls/%d", repo, pr))
+	prRaw, err := ghMustWith(run, "api", fmt.Sprintf("repos/%s/pulls/%d", repo, pr))
 	if err != nil {
 		return Facts{}, err
 	}
@@ -392,7 +464,7 @@ func gather(repo string, pr int, runID string) (Facts, error) {
 	if err := json.Unmarshal([]byte(prRaw), &p); err != nil {
 		return Facts{}, err
 	}
-	repoRaw, err := ghMust("api", "repos/"+repo)
+	repoRaw, err := ghMustWith(run, "api", "repos/"+repo)
 	if err != nil {
 		return Facts{}, err
 	}
@@ -402,7 +474,7 @@ func gather(repo string, pr int, runID string) (Facts, error) {
 	if err := json.Unmarshal([]byte(repoRaw), &rm); err != nil {
 		return Facts{}, err
 	}
-	filesText, err := ghMust("api", "--paginate", fmt.Sprintf("repos/%s/pulls/%d/files?per_page=100", repo, pr), "--jq", ".[] | {filename,status,additions,deletions,patch}")
+	filesText, err := ghMustWith(run, "api", "--paginate", fmt.Sprintf("repos/%s/pulls/%d/files?per_page=100", repo, pr), "--jq", ".[] | {filename,status,additions,deletions,patch}")
 	if err != nil {
 		return Facts{}, err
 	}
@@ -414,7 +486,7 @@ func gather(repo string, pr int, runID string) (Facts, error) {
 			files = append(files, f)
 		}
 	}
-	reviewsText, err := ghMust("api", "--paginate", fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, pr), "--jq", ".[] | {user:{login:.user.login},state,submitted_at}")
+	reviewsText, err := ghMustWith(run, "api", "--paginate", fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", repo, pr), "--jq", ".[] | {user:{login:.user.login},state,submitted_at}")
 	if err != nil {
 		return Facts{}, err
 	}
@@ -426,7 +498,7 @@ func gather(repo string, pr int, runID string) (Facts, error) {
 			reviews = append(reviews, it)
 		}
 	}
-	runsText, err := ghMust("api", "--paginate", fmt.Sprintf("repos/%s/commits/%s/check-runs?per_page=100", repo, p.Head.SHA), "--jq", ".check_runs[] | {name,status,conclusion,details_url}")
+	runsText, err := ghMustWith(run, "api", "--paginate", fmt.Sprintf("repos/%s/commits/%s/check-runs?per_page=100", repo, p.Head.SHA), "--jq", ".check_runs[] | {id,name,status,conclusion,details_url}")
 	if err != nil {
 		return Facts{}, err
 	}
@@ -445,7 +517,7 @@ func gather(repo string, pr int, runID string) (Facts, error) {
 			checks = append(checks, c)
 		}
 	}
-	statusRaw, err := ghMust("api", fmt.Sprintf("repos/%s/commits/%s/status", repo, p.Head.SHA))
+	statusRaw, err := ghMustWith(run, "api", fmt.Sprintf("repos/%s/commits/%s/status", repo, p.Head.SHA))
 	if err != nil {
 		return Facts{}, err
 	}
@@ -455,7 +527,7 @@ func gather(repo string, pr int, runID string) (Facts, error) {
 	_ = json.Unmarshal([]byte(statusRaw), &stWrap)
 
 	query := "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{isResolved isOutdated}}}}}"
-	gqlRaw, err := ghMust("api", "graphql", "-f", "query="+query, "-f", "o="+owner, "-f", "r="+name, "-F", "n="+strconv.Itoa(pr))
+	gqlRaw, err := ghMustWith(run, "api", "graphql", "-f", "query="+query, "-f", "o="+owner, "-f", "r="+name, "-F", "n="+strconv.Itoa(pr))
 	if err != nil {
 		return Facts{}, err
 	}
@@ -501,7 +573,7 @@ func gather(repo string, pr int, runID string) (Facts, error) {
 	}, nil
 }
 
-func setStatus(repo, sha, state, desc, targetURL string, stdout io.Writer) {
+func setStatusWith(repo, sha, state, desc, targetURL string, stdout io.Writer, run CmdRunner) {
 	if len(desc) > 140 {
 		desc = desc[:140]
 	}
@@ -510,7 +582,7 @@ func setStatus(repo, sha, state, desc, targetURL string, stdout io.Writer) {
 	if targetURL != "" {
 		args = append(args, "-f", "target_url="+targetURL)
 	}
-	if _, err := ghMust(args...); err != nil {
+	if _, err := ghMustWith(run, args...); err != nil {
 		fmt.Fprintf(stdout, "::warning::could not set the %s status: %v\n", StatusContext, err)
 	}
 }
@@ -525,7 +597,31 @@ func splitList(raw string) []string {
 	return out
 }
 
+func parseCommaList(raw string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	return out
+}
+
 func RunApproveCLI(argv []string, stdout, stderr io.Writer) int {
+	return runApproveCLIWith(argv, stdout, stderr, defaultRunner, time.Sleep)
+}
+
+func runApproveCLIWith(argv []string, stdout, stderr io.Writer, run CmdRunner, sleep func(time.Duration)) int {
+	if run == nil {
+		run = defaultRunner
+	}
+	if sleep == nil {
+		sleep = time.Sleep
+	}
 	fs := flag.NewFlagSet("pnc-approver", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	repo := fs.String("repo", "", "owner/repo")
@@ -548,7 +644,6 @@ func RunApproveCLI(argv []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "pnc-approver: --repo, --pr, and --sha are required")
 		return 2
 	}
-	_ = reqChecks // reserved input for caller compatibility
 
 	pol := Policy{
 		TrustedAuthors: splitList(*trusted),
@@ -556,17 +651,18 @@ func RunApproveCLI(argv []string, stdout, stderr io.Writer) int {
 		MaxLines:       *maxLines,
 		Sensitive:      append(append([]string(nil), SensitiveDefault...), splitList(*extraSens)...),
 		HoldLabels:     []string{"hold", "do-not-merge", "needs-human"},
+		RequiredChecks: parseCommaList(*reqChecks),
 	}
 	wMin := *waitMin
 	if wMin > 20 {
 		wMin = 20
 	}
 	deadline := time.Now().Add(time.Duration(wMin * float64(time.Minute)))
-	setStatus(*repo, *sha, "pending", "evaluating", *targetURL, stdout)
+	setStatusWith(*repo, *sha, "pending", "evaluating", *targetURL, stdout, run)
 
 	var dec Decision
 	for {
-		facts, err := gather(*repo, *pr, *runID)
+		facts, err := gatherWith(*repo, *pr, *runID, run)
 		if err != nil {
 			fmt.Fprintf(stderr, "pnc-approver: %v\n", err)
 			return 1
@@ -580,7 +676,7 @@ func RunApproveCLI(argv []string, stdout, stderr io.Writer) int {
 			break
 		}
 		fmt.Fprintln(stdout, "waiting: "+strings.Join(dec.Reasons, "; "))
-		time.Sleep(30 * time.Second)
+		sleep(30 * time.Second)
 	}
 	if dec.Verdict == "wait" {
 		dec = Decision{Verdict: "hold", Reasons: []string{"timed out waiting: " + strings.Join(dec.Reasons, "; ")}}
@@ -589,22 +685,22 @@ func RunApproveCLI(argv []string, stdout, stderr io.Writer) int {
 	merged, note := "", ""
 	switch dec.Verdict {
 	case "approve":
-		setStatus(*repo, *sha, "success", "approved by ci-approver", *targetURL, stdout)
+		setStatusWith(*repo, *sha, "success", "approved by ci-approver", *targetURL, stdout, run)
 		if *mergeFlag == "true" {
-			ok, info := MergePR(*repo, *pr, *sha, *mergeMethod, 5, 6*time.Second, nil, nil)
+			ok, info := MergePR(*repo, *pr, *sha, *mergeMethod, 5, 6*time.Second, run, sleep)
 			if ok {
 				merged = info
 			} else {
 				dec = Decision{Verdict: "hold", Reasons: []string{"approved, but GitHub refused the merge: " + info}}
-				setStatus(*repo, *sha, "pending", "approved, merge refused", *targetURL, stdout)
+				setStatusWith(*repo, *sha, "pending", "approved, merge refused", *targetURL, stdout, run)
 			}
 		} else {
 			note = "Merging is switched off for this repository (`merge: false`)."
 		}
 	case "block":
-		setStatus(*repo, *sha, "failure", dec.Reasons[0], *targetURL, stdout)
+		setStatusWith(*repo, *sha, "failure", dec.Reasons[0], *targetURL, stdout, run)
 	default:
-		setStatus(*repo, *sha, "pending", "held: "+dec.Reasons[0], *targetURL, stdout)
+		setStatusWith(*repo, *sha, "pending", "held: "+dec.Reasons[0], *targetURL, stdout, run)
 	}
 	for _, r := range dec.Reasons {
 		lvl := "notice"
