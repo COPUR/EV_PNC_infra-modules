@@ -23,6 +23,10 @@ on:
         description: Ref of COPUR/EV_PNC_infra-modules that holds the auditor binary; callers pass the same SHA they pin in `uses:`
         type: string
         default: main
+      runner:
+        description: Runner label override (defaults to repository variable CI_RUNNER, then ubuntu-latest)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -30,7 +34,7 @@ permissions:
 jobs:
   secrets:
     name: gitleaks
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - name: Check out the repository (full history)
@@ -90,7 +94,7 @@ jobs:
 
   audit:
     name: repository audit
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - name: Check out the repository

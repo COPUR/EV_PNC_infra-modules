@@ -27,6 +27,10 @@ on:
         description: Larger diffs go to a human instead of being truncated
         type: number
         default: 400000
+      runner:
+        description: Runner label override (defaults to repository variable CI_RUNNER, then ubuntu-latest)
+        type: string
+        default: ""
     secrets:
       gemini-api-key:
         description: Gemini API key used by the reviewer (repository secret GEMINI_API_KEY)
@@ -43,7 +47,7 @@ jobs:
   verdict:
     name: verdict
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
