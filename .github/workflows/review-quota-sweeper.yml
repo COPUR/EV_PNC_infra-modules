@@ -1,0 +1,43 @@
+name: review-quota-sweeper
+
+# Re-runs reviews that ended INFRA-BLOCKED (Gemini free-tier quota) once the daily quota has reset.
+# The Gemini API free tier resets at midnight Pacific time (12:00 Asia/Dubai in winter); this runs at 12:10 and 18:10 GST.
+# It never approves anything: it only re-runs the cancelled `review` run, which then calls the model normally.
+on:
+  schedule:
+    - cron: "10 8,14 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-quota-sweeper
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write        # re-run the cancelled review run
+      pull-requests: write  # remove the infra-blocked label after re-queueing
+    steps:
+      - name: Re-run INFRA-BLOCKED reviews (at most 15 per sweep, oldest first)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh pr list --repo "$REPO" --label infra-blocked --state open --json number,headRefOid --jq 'sort_by(.number) | .[:15][] | "\(.number) \(.headRefOid)"' |
+          while read -r pr sha; do
+            run_id=$(gh run list --repo "$REPO" --workflow review.yml --commit "$sha" --json databaseId,conclusion \
+                     --jq '[.[] | select(.conclusion=="cancelled")][0].databaseId // empty')
+            if [ -n "$run_id" ]; then
+              gh run rerun "$run_id" --repo "$REPO"
+              gh pr edit "$pr" --repo "$REPO" --remove-label infra-blocked
+              echo "re-queued PR #$pr (run $run_id)"
+              sleep 20   # spread requests under the per-minute limit
+            fi
+          done

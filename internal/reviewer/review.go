@@ -92,6 +92,9 @@ type PRPayload struct {
 	Head struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
 }
 
 type ModelResult struct {
@@ -108,6 +111,8 @@ type Deps struct {
 	AskModel       func(model, effort string, meta map[string]any, diff string) (ModelResult, error)
 	GitHubReq      func(method, path string, payload any) (map[string]any, int, error)
 	GitHubList     func(path string) ([]map[string]any, int, error)
+	// ListReviews lists PR reviews for the per-head-SHA verdict cache; nil disables the cache.
+	ListReviews func(path string) ([]map[string]any, int, error)
 }
 
 func DefaultDeps() Deps {
@@ -118,6 +123,7 @@ func DefaultDeps() Deps {
 		AskModel:       askGeminiHTTP,
 		GitHubReq:      githubHTTP,
 		GitHubList:     githubHTTPList,
+		ListReviews:    githubHTTPList,
 	}
 }
 
@@ -547,7 +553,28 @@ func RunCLI(argv []string, deps Deps, stdout, stderr io.Writer) int {
 		Repo: *repo, EventPath: *eventPath, Model: *model, Effort: *effort,
 		ReqIDPattern: *reqPat, ProtectedPaths: *protPaths, MaxDiffChars: *maxDiff, NoPost: *noPost,
 	}
+	if !*noPost && !pr.Draft {
+		if state, ok := cachedVerdict(deps, *repo, pr); ok {
+			fmt.Fprintf(stdout, "verdict: %s (cached for head %s; no model call)\n", state, pr.Head.SHA)
+			if state == "approve" {
+				return 0
+			}
+			return 1
+		}
+	}
 	verdict, usedModel, err := Decide(cfg, pr, deps)
+	if err != nil && isUnavailable(err) {
+		msg := fmt.Sprintf("INFRA-BLOCKED: the review model is out of quota or unavailable (%v). This is not a code finding; the run is cancelled and re-run after the quota resets.", err)
+		if sum := os.Getenv("GITHUB_STEP_SUMMARY"); sum != "" {
+			_ = os.WriteFile(filepath.Clean(sum), []byte(msg+"\n"), 0o644)
+		}
+		if !*noPost {
+			setInfraBlocked(deps, *repo, pr.Number, true)
+		}
+		fmt.Fprintln(stdout, msg)
+		fmt.Fprintln(stdout, "verdict: infra_blocked")
+		return ExitInfraBlocked
+	}
 	if err != nil {
 		verdict = Verdict{State: "request_changes", Summary: fmt.Sprintf("The reviewer failed and cannot approve: %v", err)}
 		usedModel = ""
@@ -566,10 +593,14 @@ func RunCLI(argv []string, deps Deps, stdout, stderr io.Writer) int {
 			evName = "REQUEST_CHANGES"
 		}
 		path := "/repos/" + *repo + "/pulls/" + strconv.Itoa(pr.Number) + "/reviews"
+		body += verdictMarker(pr.Head.SHA, pr.Title, verdict.State)
 		resp, code, err := deps.GitHubReq(http.MethodPost, path, map[string]any{"commit_id": pr.Head.SHA, "body": body, "event": evName})
 		if err != nil && evName != "COMMENT" {
 			fmt.Fprintf(stdout, "::warning::%s review rejected (%d); posting the verdict as a comment\n", evName, code)
 			resp, _, _ = deps.GitHubReq(http.MethodPost, path, map[string]any{"commit_id": pr.Head.SHA, "body": body, "event": "COMMENT"})
+		}
+		if hasLabel(pr, InfraBlockedLabel) {
+			setInfraBlocked(deps, *repo, pr.Number, false)
 		}
 		if verdict.Approved() {
 			dismissStaleReviews(deps, *repo, pr.Number, pr.Head.SHA, reviewIDOf(resp), stdout)
