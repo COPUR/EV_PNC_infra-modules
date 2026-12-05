@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -103,5 +104,61 @@ func TestObservabilityPackPresent(t *testing.T) {
 	}
 	if err := json.Unmarshal(raw, &dash); err != nil || len(dash.Panels) < 4 {
 		t.Fatalf("dashboard panels check failed: len=%d err=%v", len(dash.Panels), err)
+	}
+}
+
+func TestWorkflowsParameterizeRunners(t *testing.T) {
+	root := repoRoot(t)
+	wfDir := filepath.Join(root, ".github", "workflows")
+	entries, err := os.ReadDir(wfDir)
+	if err != nil {
+		t.Fatalf("read workflows dir: %v", err)
+	}
+
+	hardcodedRe := regexp.MustCompile(`(?m)^\s*runs-on:\s*['"]?ubuntu-latest['"]?\s*(?:#.*)?$`)
+	runsOnRe := regexp.MustCompile(`(?m)^\s*runs-on:\s*(.+?)\s*$`)
+	runnerInputRe := regexp.MustCompile(`(?m)^\s{6}runner:\s*$`)
+
+	checked := 0
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || (!strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml")) {
+			continue
+		}
+		checked++
+		raw, err := os.ReadFile(filepath.Join(wfDir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		text := string(raw)
+
+		if hardcodedRe.MatchString(text) {
+			t.Errorf("%s: hardcoded runs-on: ubuntu-latest is forbidden; parameterize via vars.CI_RUNNER", name)
+		}
+
+		isReusable := strings.Contains(text, "workflow_call:")
+		matches := runsOnRe.FindAllStringSubmatch(text, -1)
+		if len(matches) == 0 {
+			continue
+		}
+
+		wantExpr := `${{ vars.CI_RUNNER || 'ubuntu-latest' }}`
+		if isReusable {
+			wantExpr = `${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}`
+			if !runnerInputRe.MatchString(text) {
+				t.Errorf("%s: workflow_call must declare string input 'runner'", name)
+			}
+		}
+
+		for _, m := range matches {
+			got := strings.TrimSpace(m[1])
+			if got != wantExpr {
+				t.Errorf("%s: runs-on = %q, want %q", name, got, wantExpr)
+			}
+		}
+	}
+
+	if checked < 9 {
+		t.Fatalf("expected at least 9 workflows in .github/workflows, found %d", checked)
 	}
 }
