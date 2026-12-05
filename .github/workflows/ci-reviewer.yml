@@ -48,6 +48,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      actions: write   # only to cancel this run on INFRA-BLOCKED (see Review step); technology-architect to approve
     steps:
       - name: Check out the pull request (full history for the base...head diff)
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -92,6 +93,7 @@ jobs:
       - name: Review
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
           GEMINI_API_KEY: ${{ secrets.gemini-api-key }}
           MODEL: ${{ inputs.model }}
           EFFORT: ${{ inputs.effort }}
@@ -99,8 +101,20 @@ jobs:
           PROTECTED_PATHS: ${{ inputs.protected-paths }}
           MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
         run: |
+          set +e
           go -C .reviewer-src run ./cmd/pnc-reviewer \
             --model "$MODEL" --effort "$EFFORT" \
             --req-id-pattern "$REQ_ID_PATTERN" \
             --protected-paths "$PROTECTED_PATHS" \
             --max-diff-chars "$MAX_DIFF_CHARS"
+          rc=$?
+          set -e
+          if [ "$rc" -eq 3 ]; then
+            # INFRA-BLOCKED (model quota/outage): end the run as cancelled, never as success, so the required
+            # `review / verdict` check still blocks the merge; review-quota-sweeper re-runs it after the reset.
+            echo "::warning::Review model unavailable (quota). PR labelled infra-blocked; this run is cancelled, not failed."
+            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+            sleep 120   # wait for the cancellation to land; the job must not reach success
+            exit 1      # fallback if cancellation did not land: fail closed
+          fi
+          exit "$rc"
