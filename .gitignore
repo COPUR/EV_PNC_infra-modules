@@ -23,9 +23,6 @@ node_modules/
 .DS_Store
 auditor-report.json
 gitleaks-report.json
-.env
-.env.*
-!.env.example
 *.tfstate
 *.tfstate.*
 *.tfvars
@@ -36,7 +33,10 @@ gitleaks-report.json
 # >>> SECRETS & LOCAL ARTIFACTS HARDENING >>>
 # Secrets, credentials, and local artifacts. Do not commit these.
 
-# Environment and token files
+# Environment and token files (ignore first, then re-include examples)
+.env
+.env.*
+!.env.example
 !.env.sample
 !.env.*.example
 tokens.env
@@ -85,7 +85,7 @@ tmp/
 .idea/
 *.iml
 *.swp
-.vscode/
+.vscode/*
 !.vscode/extensions.json
 !.vscode/settings.default.json
 
