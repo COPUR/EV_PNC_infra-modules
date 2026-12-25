@@ -16,7 +16,19 @@ Reusable Terraform modules, Helm library charts, Go 1.27 packaging/auditor/appro
 - `auditor/`, `packaging/`, `reviewer/` — Policies, gitleaks project rules (`TCKN`, `PAN`, `OCPI`, `Kafka JAAS`), `components.csv`, and setup shell helpers.
 - `.github/workflows/` — Reusable `workflow_call` pipelines (`ci-auditor.yml`, `ci-approver.yml`, `ci-reviewer.yml`, `packaging-check.yml`, `reusable-java-ci.yml`, `reusable-go-ci.yml`).
 
-## Verification
+## Owning Squad
+
+- **Owner:** `platform squad` (`PLT`, `UC-PLT-17` / `PLT-FS-07` / `PLT-F19`)
+
+## How to Run
+
+```bash
+go run ./cmd/pnc-auditor --help
+go run ./cmd/pnc-packaging --help
+bash scripts/smoke-test.sh
+```
+
+## How to Test (Verification)
 
 ```bash
 go vet ./...

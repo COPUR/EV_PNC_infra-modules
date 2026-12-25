@@ -1,0 +1,27 @@
+name: pr-walking-skeleton
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  walking-skeleton:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Lint (go vet)
+        run: go vet ./...
+      - name: Unit & Coverage Tests
+        run: go test -race -v ./...
+      - name: Secrets Scan (gitleaks)
+        run: bash auditor/run-gitleaks.sh
+      - name: End-to-End Smoke Test
+        run: bash scripts/smoke-test.sh
