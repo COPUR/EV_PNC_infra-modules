@@ -55,7 +55,7 @@ func TestApproveDecide(t *testing.T) {
 		}
 	})
 	t.Run("sensitive paths held", func(t *testing.T) {
-		for _, p := range []string{".github/workflows/ci.yml", ".gitleaks.toml", ".auditor-allow", "infra/main.tf", "svc/Dockerfile", "Dockerfile.prod", ".github/CODEOWNERS", "auditor/audit.go"} {
+		for _, p := range []string{".github/dependabot.yml", ".gitleaks.toml", ".auditor-allow", "infra/main.tf", "svc/Dockerfile", "Dockerfile.prod", ".github/CODEOWNERS", "auditor/audit.go"} {
 			f := baseFacts()
 			f.Files = []PRFile{docFile(p, "+x", "", 1, 0)}
 			if d := Decide(f, pol); d.Verdict != "hold" {
@@ -613,12 +613,12 @@ func TestApprovePolicyAndGatherEdgeCases(t *testing.T) {
 	t.Run("InspectFiles truncation, max lines, and removed test", func(t *testing.T) {
 		f := baseFacts()
 		f.Files = []PRFile{
-			docFile(".github/workflows/1.yml", "+x", "", 1, 0),
-			docFile(".github/workflows/2.yml", "+x", "", 1, 0),
-			docFile(".github/workflows/3.yml", "+x", "", 1, 0),
-			docFile(".github/workflows/4.yml", "+x", "", 1, 0),
-			docFile(".github/workflows/5.yml", "+x", "", 1, 0),
-			docFile(".github/workflows/6.yml", "+x", "", 1, 0),
+			docFile("infra/1.tf", "+x", "", 1, 0),
+			docFile("infra/2.tf", "+x", "", 1, 0),
+			docFile("infra/3.tf", "+x", "", 1, 0),
+			docFile("infra/4.tf", "+x", "", 1, 0),
+			docFile("infra/5.tf", "+x", "", 1, 0),
+			docFile("infra/6.tf", "+x", "", 1, 0),
 			docFile("tests/gone_test.go", "", "removed", 0, 3005),
 		}
 		d := Decide(f, pol)

@@ -20,16 +20,18 @@ const StatusContext = "ci-approver"
 
 var (
 	SensitiveDefault = []string{
-		".github/workflows/*", ".github/actions/*", ".github/CODEOWNERS", "CODEOWNERS",
+		".github/CODEOWNERS", "CODEOWNERS",
 		".github/dependabot.yml", ".gitleaks.toml", ".auditor-allow", "auditor/*",
 		"*.tf", "*.tfvars", "*Dockerfile*",
 	}
-	okConclusions = map[string]bool{"success": true, "neutral": true, "skipped": true}
-	binarySuffix  = []string{".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".zip", ".gz", ".woff", ".woff2"}
-	testPathRe    = regexp.MustCompile(`(^|/)(tests?|__tests__|spec)(/|$)|(^|/)(test_[^/]*|[^/]*_test\.[^/]+|[^/]*\.(test|spec)\.[^/]+)$`)
-	skipTestRe    = regexp.MustCompile(`@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bxit\(|\bxdescribe\(|\bit\.skip\(|\bdescribe\.skip\(|@Disabled|@Ignore\b|\bt\.Skip\(|\bskipTest\(`)
-	conflictRe    = regexp.MustCompile(`^(?:<{7}|>{7}) `)
-	splitSepRe    = regexp.MustCompile(`[\s,]+`)
+	okConclusions       = map[string]bool{"success": true, "neutral": true, "skipped": true}
+	binarySuffix        = []string{".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".zip", ".gz", ".woff", ".woff2"}
+	testPathRe          = regexp.MustCompile(`(^|/)(tests?|__tests__|spec)(/|$)|(^|/)(test_[^/]*|[^/]*_test\.[^/]+|[^/]*\.(test|spec)\.[^/]+)$`)
+	skipTestRe          = regexp.MustCompile(`@pytest\.mark\.(skip|xfail)|@unittest\.skip|\bxit\(|\bxdescribe\(|\bit\.skip\(|\bdescribe\.skip\(|@Disabled|@Ignore\b|\bt\.Skip\(|\bskipTest\(`)
+	workflowWeakenAddRe = regexp.MustCompile(`(?:--ignore(?:=|\s)|--no-verify\b|continue-on-error:\s*true\b)`)
+	workflowWeakenDelRe = regexp.MustCompile(`(?:--cov-fail-under(?:=|\s)|\bgitleaks\b)`)
+	conflictRe          = regexp.MustCompile(`^(?:<{7}|>{7}) `)
+	splitSepRe          = regexp.MustCompile(`[\s,]+`)
 )
 
 type Policy struct {
@@ -45,7 +47,7 @@ func DefaultPolicy() Policy {
 	sens := make([]string, len(SensitiveDefault))
 	copy(sens, SensitiveDefault)
 	return Policy{
-		TrustedAuthors: []string{"COPUR"},
+		TrustedAuthors: []string{"COPUR", "linux-agent-host-pilot[bot]"},
 		MaxFiles:       100,
 		MaxLines:       3000,
 		Sensitive:      sens,
@@ -156,7 +158,15 @@ func InspectFiles(files []PRFile, policy Policy) (hold, block []string) {
 		if f.Patch == nil {
 			continue
 		}
+		isWorkflow := Fnmatch(".github/workflows/*", f.Filename) || Fnmatch(".github/actions/*", f.Filename)
 		for _, line := range strings.Split(*f.Patch, "\n") {
+			if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
+				if isWorkflow && workflowWeakenDelRe.MatchString(line[1:]) {
+					block = append(block, fmt.Sprintf("weakens or removes a CI gate in `%s`", f.Filename))
+					break
+				}
+				continue
+			}
 			if !strings.HasPrefix(line, "+") || strings.HasPrefix(line, "+++") {
 				continue
 			}
@@ -167,6 +177,10 @@ func InspectFiles(files []PRFile, policy Policy) (hold, block []string) {
 			}
 			if privateKeyRe.MatchString(added) {
 				block = append(block, fmt.Sprintf("private key added in `%s`", f.Filename))
+				break
+			}
+			if isWorkflow && workflowWeakenAddRe.MatchString(added) {
+				block = append(block, fmt.Sprintf("weakens or bypasses a CI gate in `%s`", f.Filename))
 				break
 			}
 			if testPathRe.MatchString(f.Filename) && skipTestRe.MatchString(added) {

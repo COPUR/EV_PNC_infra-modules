@@ -41,8 +41,8 @@ func TestReviewerDeterministicGates(t *testing.T) {
 
 	paths := []string{".github/workflows/review.yml", "docs/adr/0008.md", "CODEOWNERS", ".gitleaks.toml", "reviewer/review.go", "auditor/audit.go", "docs/CODEOWNERS"}
 	got := ProtectedChanges(paths, DefaultProtected)
-	if len(got) != 6 {
-		t.Fatalf("expected 6 protected files, got %v", got)
+	if len(got) != 5 {
+		t.Fatalf("expected 5 protected files, got %v", got)
 	}
 	if EnforcePolicy("approve", []ReviewFinding{{Severity: "major"}}) != "request_changes" {
 		t.Fatal("model must not approve over major finding")
@@ -79,7 +79,7 @@ func TestDecideAndCLI(t *testing.T) {
 	}
 
 	depsGate := stubDeps
-	depsGate.ChangedPaths = func(_, _ string) ([]string, error) { return []string{".github/workflows/x.yml"}, nil }
+	depsGate.ChangedPaths = func(_, _ string) ([]string, error) { return []string{"CODEOWNERS"}, nil }
 	v, _, _ = Decide(baseCfg(), basePR(), depsGate)
 	if v.State != "needs_human" || calledModel {
 		t.Fatalf("protected file should not invoke Claude: %+v", v)

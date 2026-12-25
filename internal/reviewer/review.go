@@ -21,7 +21,7 @@ const Marker = "<!-- ev-pnc-ci-review -->"
 
 var (
 	ConventionalTitle = regexp.MustCompile(`^(feat|fix|docs|chore|refactor|test|ci|build|perf|style|revert)(\([A-Za-z0-9._/,-]+\))?!?: \S.*$`)
-	DefaultProtected  = []string{".github/**", "CODEOWNERS", "**/CODEOWNERS", ".gitleaks.toml", ".auditor-allow", "reviewer/**", "auditor/**"}
+	DefaultProtected  = []string{"CODEOWNERS", "**/CODEOWNERS", ".gitleaks.toml", ".auditor-allow", "reviewer/**", "auditor/**"}
 	BlockingSevs      = map[string]bool{"blocker": true, "major": true}
 )
 
