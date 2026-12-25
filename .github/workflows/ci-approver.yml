@@ -14,7 +14,7 @@ on:
       trusted-authors:
         description: Space or comma separated logins whose pull requests may be merged automatically
         type: string
-        default: COPUR
+        default: COPUR,linux-agent-host-pilot[bot]
       wait-minutes:
         description: How long to wait for other checks to finish (capped at 20)
         type: number

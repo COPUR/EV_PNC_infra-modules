@@ -98,7 +98,7 @@ func TestRunCLIDraftPostsNothingAndNeedsHumanComments(t *testing.T) {
 		t.Fatalf("draft rc=%d posted=%d", rc, posted)
 	}
 	var evName string
-	deps.ChangedPaths = func(_, _ string) ([]string, error) { return []string{".github/workflows/review.yml"}, nil }
+	deps.ChangedPaths = func(_, _ string) ([]string, error) { return []string{"CODEOWNERS"}, nil }
 	deps.GitHubReq = func(method, _ string, payload any) (map[string]any, int, error) {
 		if method == http.MethodPost {
 			evName, _ = payload.(map[string]any)["event"].(string)
