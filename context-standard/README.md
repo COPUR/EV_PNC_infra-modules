@@ -1,5 +1,7 @@
 # EV PnC context repository CI
 
+These workflows implement [ADR-0026](https://github.com/COPUR/EV_PNC_docs/blob/main/docs/adr/0026-context-per-repository-standard.md). Use the [repository template checklist](https://github.com/COPUR/EV_PNC_docs/blob/main/docs/templates/context-repo-checklist.md) when creating a repository.
+
 Every EV PnC repository can call these reusable workflows from this public repository:
 
 - `.github/workflows/reusable-context-ci.yml` checks CODEOWNERS, the `VERSION` file, the Java 25 hexagonal layout and personal-data annotations, then runs the repository's tests.
