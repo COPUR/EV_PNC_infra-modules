@@ -1,0 +1,38 @@
+name: context-standard-tests
+
+on:
+  pull_request:
+    paths:
+      - "cmd/pnc-context-check/**"
+      - "context-standard/**"
+      - ".github/workflows/reusable-context-*.yml"
+      - ".github/workflows/context-standard-tests.yml"
+      - "go.mod"
+      - "go.sum"
+  push:
+    branches: [main]
+    paths:
+      - "cmd/pnc-context-check/**"
+      - "context-standard/**"
+      - ".github/workflows/reusable-context-*.yml"
+      - ".github/workflows/context-standard-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ vars.CI_RUNNER || fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test repository standard checker
+        run: |
+          go vet ./cmd/pnc-context-check/...
+          go test -race ./cmd/pnc-context-check/...
