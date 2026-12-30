@@ -1,0 +1,20 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  context:
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/reusable-context-ci.yml@__INFRA_SHA__
+    with:
+      profile: service
+      tools-ref: __INFRA_SHA__

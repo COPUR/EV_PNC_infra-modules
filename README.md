@@ -14,7 +14,9 @@ Reusable Terraform modules, Helm library charts, Go 1.27 packaging/auditor/appro
   - `cmd/pnc-packaging` (`internal/packaging/`): Tarjan SCC cycle, SDP, SAP, dependency & OCPI model change rules (`M-02`).
   - `cmd/pnc-reviewer` (`internal/reviewer/`): Anthropic Messages API CI review agent.
 - `auditor/`, `packaging/`, `reviewer/` — Policies, gitleaks project rules (`TCKN`, `PAN`, `OCPI`, `Kafka JAAS`), `components.csv`, and setup shell helpers.
-- `.github/workflows/` — Reusable `workflow_call` pipelines (`ci-auditor.yml`, `ci-approver.yml`, `ci-reviewer.yml`, `packaging-check.yml`, `reusable-java-ci.yml`, `reusable-go-ci.yml`).
+- `.github/workflows/` — Reusable `workflow_call` pipelines (`ci-auditor.yml`, `ci-approver.yml`, `ci-reviewer.yml`, `packaging-check.yml`, `reusable-java-ci.yml`, `reusable-go-ci.yml`, `reusable-context-ci.yml`, `reusable-context-release.yml`).
+
+The context repository standard is described in [context-standard/README.md](context-standard/README.md).
 
 ## Verification
 

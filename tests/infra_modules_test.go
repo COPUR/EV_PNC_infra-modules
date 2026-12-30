@@ -150,10 +150,14 @@ func TestWorkflowsParameterizeRunners(t *testing.T) {
 			}
 		}
 
+		fileExpr := wantExpr
+		if name == "reusable-context-ci.yml" || name == "reusable-context-release.yml" {
+			fileExpr = "${{ inputs.runner || vars.CI_RUNNER || fromJSON(vars.CI_RUNNER_LABELS || '[\"ubuntu-latest\"]') }}"
+		}
 		for _, m := range matches {
 			got := strings.TrimSpace(m[1])
-			if got != wantExpr {
-				t.Errorf("%s: runs-on = %q, want %q", name, got, wantExpr)
+			if got != fileExpr {
+				t.Errorf("%s: runs-on = %q, want %q", name, got, fileExpr)
 			}
 		}
 	}
