@@ -1,0 +1,65 @@
+name: reusable-context-release
+
+# Call from a tag push (v*), with needs pointing to the reusable-context-ci job.
+# Each repository releases independently.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label override (defaults to CI_RUNNER, then CI_RUNNER_LABELS, then ubuntu-latest)
+        type: string
+        default: ""
+      profile:
+        description: service, contracts or docs
+        type: string
+        default: service
+      tools-ref:
+        description: Commit of COPUR/EV_PNC_infra-modules; use the same SHA as the caller pins
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: COPUR/EV_PNC_infra-modules
+          ref: ${{ inputs.tools-ref }}
+          path: .ev-standard
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: .ev-standard/go.mod
+          cache: false
+      - name: Check release standard
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: go -C .ev-standard run ./cmd/pnc-context-check -root "$GITHUB_WORKSPACE" -profile "$PROFILE" -tag "$GITHUB_REF_NAME"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "Releases must be started by a version tag"
+            exit 1
+          fi
+          version="$(tr -d '[:space:]' < VERSION)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match VERSION v$version"
+            exit 1
+          fi
+          args=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME" --repo "$REPO")
+          case "$version" in *-*) args+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" "${args[@]}"

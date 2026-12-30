@@ -1,0 +1,111 @@
+name: reusable-context-ci
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label override (defaults to CI_RUNNER, then CI_RUNNER_LABELS, then ubuntu-latest)
+        type: string
+        default: ""
+      profile:
+        description: service (Java 25 hexagonal service), contracts or docs
+        type: string
+        default: service
+      tools-ref:
+        description: Commit of COPUR/EV_PNC_infra-modules; use the same SHA as the caller pins
+        type: string
+        default: main
+      contract-test-command:
+        description: Optional command that runs the repository's consumer contract tests
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  standard:
+    name: repository standard
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: COPUR/EV_PNC_infra-modules
+          ref: ${{ inputs.tools-ref }}
+          path: .ev-standard
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: .ev-standard/go.mod
+          cache: false
+      - name: Check ownership, version, hexagonal layout and personal-data annotations
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: go -C .ev-standard run ./cmd/pnc-context-check -root "$GITHUB_WORKSPACE" -profile "$PROFILE"
+
+  build:
+    name: build and tests
+    needs: standard
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Detect build systems
+        id: detect
+        run: |
+          if [ -f build.gradle ] || [ -f build.gradle.kts ] || [ -f settings.gradle ] || [ -f settings.gradle.kts ]; then
+            echo "gradle=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f pom.xml ]; then echo "maven=true" >> "$GITHUB_OUTPUT"; fi
+          if [ -f go.mod ] || [ -f tools/go.mod ]; then echo "go=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.detect.outputs.gradle == 'true' || steps.detect.outputs.maven == 'true'
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: steps.detect.outputs.gradle == 'true'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: steps.detect.outputs.go == 'true'
+        with:
+          go-version: stable
+          cache: false
+      - name: Run tests
+        env:
+          PROFILE: ${{ inputs.profile }}
+          GRADLE: ${{ steps.detect.outputs.gradle }}
+          MAVEN: ${{ steps.detect.outputs.maven }}
+        run: |
+          set -euo pipefail
+          ran=false
+          if [ "$GRADLE" = true ]; then
+            test -x ./gradlew || { echo "Gradle wrapper is required"; exit 1; }
+            ./gradlew clean check --no-daemon
+            ran=true
+          fi
+          if [ "$MAVEN" = true ]; then
+            mvn -B verify
+            ran=true
+          fi
+          for d in . tools; do
+            if [ -f "$d/go.mod" ]; then
+              go -C "$d" vet ./...
+              go -C "$d" test -race ./...
+              ran=true
+            fi
+          done
+          if [ "$ran" = false ] && [ "$PROFILE" != docs ]; then
+            echo "No supported build found"
+            exit 1
+          fi
+      - name: Run consumer contract tests
+        if: ${{ inputs.contract-test-command != '' }}
+        env:
+          CONTRACT_TEST_COMMAND: ${{ inputs.contract-test-command }}
+        run: bash -euo pipefail -c "$CONTRACT_TEST_COMMAND"

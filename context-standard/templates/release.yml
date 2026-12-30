@@ -1,0 +1,24 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/reusable-context-ci.yml@__INFRA_SHA__
+    with:
+      profile: service
+      tools-ref: __INFRA_SHA__
+
+  release:
+    needs: verify
+    permissions:
+      contents: write
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/reusable-context-release.yml@__INFRA_SHA__
+    with:
+      profile: service
+      tools-ref: __INFRA_SHA__
