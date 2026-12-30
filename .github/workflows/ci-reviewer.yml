@@ -52,7 +52,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      actions: write   # only to cancel this run on INFRA-BLOCKED (see Review step); technology-architect to approve
     steps:
       - name: Check out the pull request (full history for the base...head diff)
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -114,11 +113,13 @@ jobs:
           rc=$?
           set -e
           if [ "$rc" -eq 3 ]; then
-            # INFRA-BLOCKED (model quota/outage): end the run as cancelled, never as success, so the required
-            # `review / verdict` check still blocks the merge; review-quota-sweeper re-runs it after the reset.
-            echo "::warning::Review model unavailable (quota). PR labelled infra-blocked; this run is cancelled, not failed."
-            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
-            sleep 120   # wait for the cancellation to land; the job must not reach success
-            exit 1      # fallback if cancellation did not land: fail closed
+            # INFRA-BLOCKED (model quota/outage): fail closed so the required `review / verdict` check
+            # still blocks the merge; review-quota-sweeper re-runs it after the reset.
+            # Degrade gracefully when caller does not grant actions: write.
+            echo "::warning::Review model unavailable (quota). PR labelled infra-blocked; failing closed."
+            if gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" 2>/dev/null; then
+              sleep 120   # wait for the cancellation to land; the job must not reach success
+            fi
+            exit 1        # fail closed when cancellation is unavailable or did not land
           fi
           exit "$rc"
