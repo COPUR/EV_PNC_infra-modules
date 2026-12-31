@@ -258,7 +258,7 @@ async function main() {
       console.log('#' + number + ': left open; commits are not exclusively verified Dependabot commits.');
       return;
     }
-    const fetched = eventName === 'pull_request_target'
+    const fetched = eventName === 'pull_request'
       ? JSON.parse(process.env.DEPENDABOT_METADATA || '[]') : null;
     const deps = combine(fetched, commits);
     const ecosystem = ECOSYSTEMS[pr.head.ref.split('/')[1]];
@@ -306,7 +306,7 @@ async function main() {
 
     // Record the classification made with dependabot/fetch-metadata for this exact head.
     let statuses = await pages(r('/commits/' + sha + '/statuses'));
-    if (eventName === 'pull_request_target') {
+    if (eventName === 'pull_request') {
       await req(r('/statuses/' + sha), 'POST', {
         state: 'success', context: AUTO, description: 'eligible:pull/' + number
       });
@@ -409,7 +409,7 @@ async function main() {
     console.log('Skipped: repository is private.');
     return;
   }
-  if (eventName === 'pull_request_target') {
+  if (eventName === 'pull_request') {
     await processPr(event.pull_request.number, event.pull_request.head.sha);
   } else if (eventName === 'workflow_run') {
     const wr = event.workflow_run;

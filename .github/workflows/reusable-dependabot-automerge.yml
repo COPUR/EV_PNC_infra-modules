@@ -3,6 +3,10 @@ name: reusable-dependabot-automerge
 on:
   workflow_call:
     inputs:
+      runner:
+        description: Runner label override (defaults to repository variable CI_RUNNER, then ubuntu-latest)
+        type: string
+        default: ""
       implementation-ref:
         description: Commit containing this reusable workflow
         type: string
@@ -28,10 +32,10 @@ jobs:
     name: Dependabot policy
     if: >-
       github.event.repository.private == false &&
-      (github.event_name == 'pull_request_target' ||
+      (github.event_name == 'pull_request' ||
        github.event_name == 'workflow_run' ||
        github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     concurrency:
       group: dependabot-policy-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch || 'dispatch' }}
@@ -46,7 +50,7 @@ jobs:
     steps:
       - name: Read Dependabot metadata
         id: metadata
-        if: github.event_name == 'pull_request_target'
+        if: github.event_name == 'pull_request'
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
           github-token: ${{ github.token }}

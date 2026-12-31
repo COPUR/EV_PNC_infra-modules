@@ -1,9 +1,9 @@
 name: dependabot-automerge
 
-# Privileged events use only trusted code from the default branch or a pinned shared workflow.
+# Uses the shared policy implementation from this repository or a pinned shared workflow.
 # Never check out or execute pull request code here.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_run:
     workflows: ["auditor", "review"]
@@ -17,7 +17,7 @@ jobs:
   dependabot:
     if: >-
       github.event.repository.private == false && (
-      (github.event_name == 'pull_request_target' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.head_branch, 'dependabot/') && github.event.workflow_run.head_repository.full_name == github.repository) ||
       github.event_name == 'workflow_dispatch'
       )
