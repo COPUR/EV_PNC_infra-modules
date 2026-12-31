@@ -1,0 +1,72 @@
+name: reusable-dependabot-automerge
+
+on:
+  workflow_call:
+    inputs:
+      implementation-ref:
+        description: Commit containing this reusable workflow
+        type: string
+        default: ""
+      required-checks:
+        type: string
+        default: "[]"
+      expected-workflows:
+        type: string
+        default: "[]"
+      strict-branch:
+        type: boolean
+        default: false
+      dry-run:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    name: Dependabot policy
+    if: >-
+      github.event.repository.private == false &&
+      (github.event_name == 'pull_request_target' ||
+       github.event_name == 'workflow_run' ||
+       github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: dependabot-policy-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch || 'dispatch' }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: read
+      checks: read
+      statuses: write
+    steps:
+      - name: Read Dependabot metadata
+        id: metadata
+        if: github.event_name == 'pull_request_target'
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ github.token }}
+
+      - name: Check out trusted policy implementation
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: COPUR/EV_PNC_infra-modules
+          ref: ${{ inputs.implementation-ref || github.sha }}
+          path: .dependabot-policy
+          sparse-checkout: .github/dependabot-policy
+          persist-credentials: false
+
+      - name: Apply dependency update policy
+        shell: bash
+        env:
+          GH_TOKEN: __TOKEN__
+          DEPENDABOT_METADATA: ${{ steps.metadata.outputs.updated-dependencies-json || '[]' }}
+          REQUIRED_CHECKS: ${{ inputs.required-checks }}
+          EXPECTED_WORKFLOWS: ${{ inputs.expected-workflows }}
+          STRICT_BRANCH: ${{ inputs.strict-branch }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: node .dependabot-policy/.github/dependabot-policy/policy.cjs
