@@ -1,0 +1,109 @@
+name: ci-api-contract-gate
+
+on:
+  workflow_call:
+    inputs:
+      manifest-path:
+        description: Path to the repository Api-Souq-Plus manifest (Draft 2020-12)
+        type: string
+        default: api-manifest.yaml
+      readme-path:
+        description: Path to README.md for Section 2 (exposed services) and Section 3 (ASP registration) sync check
+        type: string
+        default: README.md
+      base-openapi:
+        description: Optional baseline Swagger 2.0 / OpenAPI 3.x spec path for breaking-change comparison
+        type: string
+        default: ""
+      head-openapi:
+        description: Optional candidate Swagger 2.0 / OpenAPI 3.x spec path to normalize to OpenAPI 3.1.0 and diff
+        type: string
+        default: ""
+      adr-ref:
+        description: Optional ADR-NNNN reference authorizing an intentional major SemVer contract bump
+        type: string
+        default: ""
+      contracts-ref:
+        description: Ref (commit SHA) of COPUR/EV_PNC_infra-modules providing pnc-contract-gate
+        type: string
+        default: main
+      runner:
+        description: Runner label override (defaults to repository variable CI_RUNNER, then ubuntu-latest)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  contract-gate:
+    name: api-contract-gate
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out producer repository (full history for baseline comparison)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out EV_PNC_infra-modules contract gate source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: COPUR/EV_PNC_infra-modules
+          ref: ${{ inputs.contracts-ref }}
+          path: .contracts-gate-src
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install pinned oasdiff v1.41.0 (checksum-verified via Go sumdb)
+        if: ${{ inputs.base-openapi != '' && inputs.head-openapi != '' }}
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/oasdiff/oasdiff@v1.41.0
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Validate Api-Souq-Plus manifest, OpenAPI 3.1 normalization, breaking changes, and README sync
+        env:
+          MANIFEST_PATH: ${{ inputs.manifest-path }}
+          README_PATH: ${{ inputs.readme-path }}
+          BASE_OPENAPI: ${{ inputs.base-openapi }}
+          HEAD_OPENAPI: ${{ inputs.head-openapi }}
+          ADR_REF: ${{ inputs.adr-ref }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          ARGS=(
+            --root "$GITHUB_WORKSPACE"
+            --manifest "$GITHUB_WORKSPACE/$MANIFEST_PATH"
+            --readme "$GITHUB_WORKSPACE/$README_PATH"
+            --commit-sha "$HEAD_SHA"
+            --normalized-out "$RUNNER_TEMP/openapi-3.1-normalized.json"
+            --sarif "$RUNNER_TEMP/contract-gate.sarif"
+          )
+          if [ -n "$BASE_OPENAPI" ]; then
+            ARGS+=(--base-openapi "$GITHUB_WORKSPACE/$BASE_OPENAPI")
+          fi
+          if [ -n "$HEAD_OPENAPI" ]; then
+            ARGS+=(--head-openapi "$GITHUB_WORKSPACE/$HEAD_OPENAPI")
+          fi
+          if [ -n "$ADR_REF" ]; then
+            ARGS+=(--adr-ref "$ADR_REF")
+          fi
+          go -C .contracts-gate-src run ./cmd/pnc-contract-gate "${ARGS[@]}"
+          if [ -n "$BASE_OPENAPI" ] && [ -n "$HEAD_OPENAPI" ] && command -v oasdiff >/dev/null 2>&1; then
+            oasdiff breaking "$GITHUB_WORKSPACE/$BASE_OPENAPI" "$RUNNER_TEMP/openapi-3.1-normalized.json"
+          fi
+
+      - name: Upload contract gate SARIF and normalized OpenAPI 3.1 artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: api-contract-gate-report
+          path: |
+            ${{ runner.temp }}/contract-gate.sarif
+            ${{ runner.temp }}/openapi-3.1-normalized.json
+          if-no-files-found: ignore
+          retention-days: 7
