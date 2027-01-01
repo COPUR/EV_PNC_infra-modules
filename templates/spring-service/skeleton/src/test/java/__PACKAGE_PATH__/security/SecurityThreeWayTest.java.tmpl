@@ -1,0 +1,81 @@
+package {{PACKAGE_NAME}}.security;
+
+import {{PACKAGE_NAME}}.events.EventCommandController;
+import {{PACKAGE_NAME}}.events.OutboxEventPublisher;
+import {{PACKAGE_NAME}}.events.SampleDomainEvent;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.time.Instant;
+import java.util.UUID;
+
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Three-way security verification for golden-path SecurityFilterChain:
+ * 1) Unauthenticated -> 401 Unauthorized
+ * 2) Authenticated without required scope (or hitting unmapped path blocked by denyAll) -> 403 Forbidden
+ * 3) Authenticated with required scope -> 202 Accepted
+ */
+@WebMvcTest(controllers = EventCommandController.class)
+@Import(SecurityChainConfig.class)
+class SecurityThreeWayTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private OutboxEventPublisher outboxPublisher;
+
+    @MockitoBean
+    private JwtDecoder jwtDecoder;
+
+    private static final String PAYLOAD = """
+            {"aggregateId":"agg-1","payload":"ACTIVE"}
+            """;
+
+    @Test
+    void unauthenticatedRequestReturns401Unauthorized() throws Exception {
+        mockMvc.perform(post("/api/v1/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(PAYLOAD))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void authenticatedWithoutScopeOrHittingUnlistedRouteReturns403Forbidden() throws Exception {
+        mockMvc.perform(post("/api/v1/events")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_unrelated.read")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(PAYLOAD))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/internal/unlisted-endpoint")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_{{REQUIRED_SCOPE}}"))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void authenticatedWithRequiredScopeReturns202Accepted() throws Exception {
+        when(outboxPublisher.publishThroughOutbox(anyString(), anyString()))
+                .thenReturn(new SampleDomainEvent(UUID.randomUUID(), "agg-1", "ACTIVE", Instant.now()));
+
+        mockMvc.perform(post("/api/v1/events")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_{{REQUIRED_SCOPE}}")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(PAYLOAD))
+                .andExpect(status().isAccepted());
+    }
+}

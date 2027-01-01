@@ -1,0 +1,123 @@
+package {{PACKAGE_NAME}}.messaging;
+
+import {{PACKAGE_NAME}}.events.OutboxEventPublisher;
+import {{PACKAGE_NAME}}.events.SampleDomainEvent;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.modulith.events.core.EventPublicationRegistry;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.kafka.KafkaContainer;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+/**
+ * Testcontainers Kafka + PostgreSQL sample integration test verifying:
+ * 1) Spring Modulith EventPublicationRegistry transactional outbox publication,
+ * 2) Idempotent consumption backed by UNIQUE (consumer_name, event_id),
+ * 3) Per-consumer-group DLT routing with x-dlt-reason header and Micrometer alarm increment.
+ */
+@SpringBootTest
+@Testcontainers
+class KafkaOutboxIdempotencyAndDltIntegrationTest {
+
+    @Container
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @Container
+    static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka-native:3.8.0");
+
+    @DynamicPropertySource
+    static void registerProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
+        registry.add("service.messaging.max-retries", () -> "1");
+        registry.add("service.messaging.initial-backoff-ms", () -> "50");
+    }
+
+    @MockitoBean
+    private JwtDecoder jwtDecoder;
+
+    @Autowired
+    private OutboxEventPublisher outboxPublisher;
+
+    @Autowired
+    private EventPublicationRegistry publicationRegistry;
+
+    @Autowired
+    private SampleKafkaConsumer sampleConsumer;
+
+    @Autowired
+    private KafkaTemplate<Object, Object> kafkaTemplate;
+
+    @Autowired
+    private MeterRegistry meterRegistry;
+
+    @Test
+    void outboxPublishesViaModulithRegistryDeduplicatesReplayAndRoutesPoisonToPerGroupDlt() {
+        assertThat(publicationRegistry).isNotNull();
+
+        SampleDomainEvent published = outboxPublisher.publishThroughOutbox("agg-100", "VALID_EVENT");
+        await().atMost(Duration.ofSeconds(15))
+                .untilAsserted(() -> assertThat(sampleConsumer.processedCount()).isEqualTo(1));
+
+        // Re-sending the identical eventId to the same consumer group must be suppressed via UNIQUE (consumer_name, event_id)
+        kafkaTemplate.send("{{TOPIC_PREFIX}}.events", published.aggregateId(), published);
+        await().during(Duration.ofMillis(600)).atMost(Duration.ofSeconds(3))
+                .untilAsserted(() -> assertThat(sampleConsumer.processedCount()).isEqualTo(1));
+
+        // Poison payload exhausts retries and lands on <topic>.{{CONSUMER_GROUP}}.dlt with x-dlt-reason header + alarm
+        SampleDomainEvent poison = new SampleDomainEvent(
+                UUID.randomUUID(), "agg-poison", "POISON_PAYLOAD", Instant.now()
+        );
+        kafkaTemplate.send("{{TOPIC_PREFIX}}.events", poison.aggregateId(), poison);
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                assertThat(meterRegistry.find(KafkaRetryAndDltConfig.DLT_ALARM_METRIC).counter())
+                        .isNotNull()
+                        .extracting(io.micrometer.core.instrument.Counter::count)
+                        .isEqualTo(1.0)
+        );
+
+        try (KafkaConsumer<String, String> dltVerify = new KafkaConsumer<>(Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers(),
+                ConsumerConfig.GROUP_ID_CONFIG, "dlt-verifier",
+                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
+                ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class
+        ))) {
+            dltVerify.subscribe(List.of("{{TOPIC_PREFIX}}.events.{{CONSUMER_GROUP}}.dlt"));
+            ConsumerRecords<String, String> records = dltVerify.poll(Duration.ofSeconds(10));
+            assertThat(records.isEmpty()).isFalse();
+            ConsumerRecord<String, String> dltRecord = records.iterator().next();
+            Header reasonHeader = dltRecord.headers().lastHeader("x-dlt-reason");
+            assertThat(reasonHeader).isNotNull();
+            assertThat(new String(reasonHeader.value(), StandardCharsets.UTF_8))
+                    .contains("Rejected poison payload");
+        }
+    }
+}

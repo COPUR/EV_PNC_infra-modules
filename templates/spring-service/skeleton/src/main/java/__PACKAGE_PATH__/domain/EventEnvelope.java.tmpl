@@ -1,0 +1,26 @@
+package {{PACKAGE_NAME}}.domain;
+
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * Pure hexagonal domain event envelope (zero framework dependencies).
+ */
+public record EventEnvelope(
+        UUID eventId,
+        String aggregateId,
+        String payload,
+        Instant occurredAt
+) {
+    public EventEnvelope {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        if (aggregateId == null || aggregateId.isBlank()) {
+            throw new IllegalArgumentException("aggregateId must not be blank");
+        }
+        if (payload == null || payload.isBlank()) {
+            throw new IllegalArgumentException("payload must not be blank");
+        }
+        Objects.requireNonNull(occurredAt, "occurredAt must not be null");
+    }
+}

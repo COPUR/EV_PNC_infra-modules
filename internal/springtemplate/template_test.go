@@ -136,6 +136,131 @@ func TestGenerateGoldenPathServiceAndVerifyAllContracts(t *testing.T) {
 	if res2.Changed {
 		t.Fatalf("expected idempotent second Generate to report Changed=false")
 	}
+
+	// 6. Generated service must also pass EV PnC repository standard (pnc-context-check -profile service)
+	ctxCmd := exec.Command("go", "run", "./cmd/pnc-context-check", "-root", outDir, "-profile", "service", "-tag", "v1.0.0")
+	ctxCmd.Dir = root
+	if ctxOut, err := ctxCmd.CombinedOutput(); err != nil {
+		t.Fatalf("generated service failed pnc-context-check: %v\n%s", err, string(ctxOut))
+	} else if !strings.Contains(string(ctxOut), "EV PnC repository standard: ok") {
+		t.Fatalf("unexpected pnc-context-check output: %s", string(ctxOut))
+	}
+}
+
+func TestMetadataSyncAndCLIBranchesInProcess(t *testing.T) {
+	root := repoRoot(t)
+	tplDir := filepath.Join(root, "templates", "spring-service")
+	outDir := filepath.Join(t.TempDir(), "metadata-svc")
+
+	// Generate v1.0.0 directly using skeleton dir path as well
+	skeletonDir := filepath.Join(tplDir, "skeleton")
+	_, err := springtemplate.Generate(skeletonDir, outDir, springtemplate.Config{
+		ServiceName:     "ocpi-session-worker",
+		PackageName:     "com.evpnc.session",
+		ConsumerGroup:   "session-worker-cg",
+		TemplateVersion: "1.0.0",
+	})
+	if err != nil {
+		t.Fatalf("Generate from skeletonDir failed: %v", err)
+	}
+
+	loaded, err := springtemplate.LoadMetadata(outDir)
+	if err != nil {
+		t.Fatalf("LoadMetadata failed: %v", err)
+	}
+	if loaded.ServiceName != "ocpi-session-worker" || loaded.TemplateVersion != "1.0.0" {
+		t.Fatalf("unexpected loaded metadata: %+v", loaded)
+	}
+
+	// In-process SyncExistingRepo upgrades v1.0.0 -> v1.2.0 and reports Changed=true, then false on re-run
+	syncRes, syncedCfg, err := springtemplate.SyncExistingRepo(tplDir, outDir, "1.2.0")
+	if err != nil || !syncRes.Changed || syncedCfg.TemplateVersion != "1.2.0" {
+		t.Fatalf("SyncExistingRepo unexpected result: res=%+v cfg=%+v err=%v", syncRes, syncedCfg, err)
+	}
+	syncRes2, _, err := springtemplate.SyncExistingRepo(tplDir, outDir, "1.2.0")
+	if err != nil || syncRes2.Changed {
+		t.Fatalf("expected second SyncExistingRepo to report Changed=false, err=%v", err)
+	}
+
+	// RunCLI: verify via .spring-template.json (no explicit service/package flags) and sync-dir
+	var outBuf, errBuf bytes.Buffer
+	if rc := springtemplate.RunCLI([]string{"verify", "--output-dir", outDir}, &outBuf, &errBuf); rc != 0 {
+		t.Fatalf("RunCLI verify via metadata exited %d: %s", rc, errBuf.String())
+	}
+	if rc := springtemplate.RunCLI([]string{
+		"sync-dir", "--template-dir", tplDir, "--repo-dir", outDir, "--template-version", "1.3.0",
+	}, &outBuf, &errBuf); rc != 0 {
+		t.Fatalf("RunCLI sync-dir exited %d: %s", rc, errBuf.String())
+	}
+
+	// RunCLI negative branches
+	if rc := springtemplate.RunCLI(nil, &outBuf, &errBuf); rc != 2 {
+		t.Fatalf("expected exit 2 on empty argv, got %d", rc)
+	}
+	if rc := springtemplate.RunCLI([]string{"generate", "--unknown-flag"}, &outBuf, &errBuf); rc != 2 {
+		t.Fatalf("expected exit 2 on bad generate flag, got %d", rc)
+	}
+	if rc := springtemplate.RunCLI([]string{"generate", "--service-name", "BAD"}, &outBuf, &errBuf); rc != 1 {
+		t.Fatalf("expected exit 1 on invalid generate config, got %d", rc)
+	}
+	if rc := springtemplate.RunCLI([]string{"verify", "--unknown-flag"}, &outBuf, &errBuf); rc != 2 {
+		t.Fatalf("expected exit 2 on bad verify flag, got %d", rc)
+	}
+	if rc := springtemplate.RunCLI([]string{"verify", "--output-dir", t.TempDir()}, &outBuf, &errBuf); rc != 1 {
+		t.Fatalf("expected exit 1 on missing metadata in verify, got %d", rc)
+	}
+	if rc := springtemplate.RunCLI([]string{
+		"verify", "--output-dir", t.TempDir(), "--service-name", "good-svc", "--package-name", "com.evpnc.good", "--consumer-group", "good-cg",
+	}, &outBuf, &errBuf); rc != 1 {
+		t.Fatalf("expected exit 1 on missing generated files in verify, got %d", rc)
+	}
+	if rc := springtemplate.RunCLI([]string{"sync-dir", "--unknown-flag"}, &outBuf, &errBuf); rc != 2 {
+		t.Fatalf("expected exit 2 on bad sync-dir flag, got %d", rc)
+	}
+	if rc := springtemplate.RunCLI([]string{"sync-dir", "--repo-dir", t.TempDir()}, &outBuf, &errBuf); rc != 1 {
+		t.Fatalf("expected exit 1 on missing metadata in sync-dir, got %d", rc)
+	}
+
+	// Edge cases: invalid template version, blank template/output dirs, empty skeleton, unreplaced token, malformed metadata
+	validCfg := springtemplate.Config{
+		ServiceName:   "good-svc",
+		PackageName:   "com.evpnc.good",
+		ConsumerGroup: "good-cg",
+	}
+	badVerCfg := validCfg
+	badVerCfg.TemplateVersion = "not-semver"
+	if _, err := springtemplate.Generate(tplDir, t.TempDir(), badVerCfg); err == nil {
+		t.Fatal("expected error on invalid template version")
+	}
+	if _, err := springtemplate.Generate("", t.TempDir(), validCfg); err == nil {
+		t.Fatal("expected error on blank templateDir")
+	}
+	if _, err := springtemplate.Generate(filepath.Join(t.TempDir(), "missing"), t.TempDir(), validCfg); err == nil {
+		t.Fatal("expected error on missing templateDir")
+	}
+	if _, err := springtemplate.Generate(tplDir, "  ", validCfg); err == nil {
+		t.Fatal("expected error on blank outputDir")
+	}
+	emptyTpl := t.TempDir()
+	if _, err := springtemplate.Generate(emptyTpl, t.TempDir(), validCfg); err == nil {
+		t.Fatal("expected error on empty templateDir")
+	}
+	badTokenTpl := t.TempDir()
+	_ = os.WriteFile(filepath.Join(badTokenTpl, "broken.txt.tmpl"), []byte("hello {{UNSUPPORTED_PLACEHOLDER}}"), 0o644)
+	if _, err := springtemplate.Generate(badTokenTpl, t.TempDir(), validCfg); err == nil {
+		t.Fatal("expected error on unreplaced template placeholder")
+	}
+
+	// Malformed .spring-template.json and unreplaced token injected post-generation
+	badMetaDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(badMetaDir, springtemplate.MetadataFileName), []byte("{not-json"), 0o644)
+	if _, err := springtemplate.LoadMetadata(badMetaDir); err == nil {
+		t.Fatal("expected error on malformed .spring-template.json")
+	}
+	_ = os.WriteFile(filepath.Join(outDir, "leaked.txt"), []byte("leftover {{TOKEN}}"), 0o644)
+	if err := springtemplate.VerifyGeneratedService(outDir, syncedCfg); err == nil {
+		t.Fatal("expected VerifyGeneratedService to fail on leftover {{TOKEN}}")
+	}
 }
 
 func TestGenerateAndVerifyFailClosedOnInvalidInputsOrTamperedContracts(t *testing.T) {

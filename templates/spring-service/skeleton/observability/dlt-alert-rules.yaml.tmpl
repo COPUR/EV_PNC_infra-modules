@@ -1,0 +1,21 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{SERVICE_NAME}}-dlt-alerts
+  labels:
+    app.kubernetes.io/name: {{SERVICE_NAME}}
+    app.kubernetes.io/managed-by: ev-pnc-common
+spec:
+  groups:
+    - name: {{SERVICE_NAME}}.kafka.dlt
+      rules:
+        - alert: KafkaConsumerGroupDeadLetterPublished
+          expr: increase(evpnc_kafka_dlt_published_total{consumer_group="{{CONSUMER_GROUP}}"}[5m]) > 0
+          for: 1m
+          labels:
+            severity: critical
+            service: {{SERVICE_NAME}}
+            consumer_group: {{CONSUMER_GROUP}}
+          annotations:
+            summary: "Dead-letter message published for consumer group {{CONSUMER_GROUP}}"
+            description: "Service {{SERVICE_NAME}} routed one or more exhausted Kafka records to its per-group DLT with an x-dlt-reason header."

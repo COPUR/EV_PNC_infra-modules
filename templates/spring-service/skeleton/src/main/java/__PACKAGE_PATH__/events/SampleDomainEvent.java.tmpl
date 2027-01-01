@@ -1,0 +1,29 @@
+package {{PACKAGE_NAME}}.events;
+
+import org.springframework.modulith.events.Externalized;
+
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * Domain event externalized to Kafka via Spring Modulith's transactional EventPublicationRegistry.
+ */
+@Externalized("{{TOPIC_PREFIX}}.events::#{#this.aggregateId()}")
+public record SampleDomainEvent(
+        UUID eventId,
+        String aggregateId,
+        String payload,
+        Instant occurredAt
+) {
+    public SampleDomainEvent {
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        if (aggregateId == null || aggregateId.isBlank()) {
+            throw new IllegalArgumentException("aggregateId must not be blank");
+        }
+        if (payload == null || payload.isBlank()) {
+            throw new IllegalArgumentException("payload must not be blank");
+        }
+        Objects.requireNonNull(occurredAt, "occurredAt must not be null");
+    }
+}

@@ -1,0 +1,20 @@
+package {{PACKAGE_NAME}}.application;
+
+import {{PACKAGE_NAME}}.application.port.OutboxPublicationPort;
+import {{PACKAGE_NAME}}.domain.EventEnvelope;
+
+/**
+ * Hexagonal application service orchestrating domain event publication through the outbox port.
+ */
+public class PublishDomainEventUseCase {
+
+    private final OutboxPublicationPort outboxPort;
+
+    public PublishDomainEventUseCase(OutboxPublicationPort outboxPort) {
+        this.outboxPort = outboxPort;
+    }
+
+    public EventEnvelope execute(String aggregateId, String payload) {
+        return outboxPort.publish(aggregateId, payload);
+    }
+}

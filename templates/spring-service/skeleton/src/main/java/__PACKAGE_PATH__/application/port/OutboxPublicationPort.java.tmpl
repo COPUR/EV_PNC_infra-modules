@@ -1,0 +1,11 @@
+package {{PACKAGE_NAME}}.application.port;
+
+import {{PACKAGE_NAME}}.domain.EventEnvelope;
+
+/**
+ * Outbound port for transactional outbox event publication.
+ */
+public interface OutboxPublicationPort {
+
+    EventEnvelope publish(String aggregateId, String payload);
+}
