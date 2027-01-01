@@ -1,0 +1,39 @@
+name: reusable-ci-tests
+
+on:
+  pull_request:
+    paths:
+      - "cmd/pnc-reusable-ci/**"
+      - "internal/reusableci/**"
+      - "reusable-ci/**"
+      - ".github/workflows/reusable-*.yml"
+      - "scripts/sync-reusable-ci-prs.sh"
+      - "features/**"
+  push:
+    branches: [main]
+    paths:
+      - "cmd/pnc-reusable-ci/**"
+      - "internal/reusableci/**"
+      - "reusable-ci/**"
+      - ".github/workflows/reusable-*.yml"
+      - "scripts/sync-reusable-ci-prs.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify reusable CI workflow contract and unit tests
+        run: |
+          go vet ./internal/reusableci/... ./cmd/pnc-reusable-ci/...
+          go test -race ./internal/reusableci/... ./cmd/pnc-reusable-ci/...

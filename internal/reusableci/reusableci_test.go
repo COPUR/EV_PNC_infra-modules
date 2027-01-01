@@ -185,8 +185,8 @@ dependencies = [
 	if doc1.BOMFormat != "CycloneDX" || doc1.SpecVersion != "1.5" {
 		t.Fatalf("unexpected BOM header: %+v", doc1)
 	}
-	if len(doc1.Components) != 6 || len(doc2.Components) != 6 {
-		t.Fatalf("expected 6 multi-language components, got %d", len(doc1.Components))
+	if len(doc1.Components) != 7 || len(doc2.Components) != 7 {
+		t.Fatalf("expected 7 multi-language components, got %d", len(doc1.Components))
 	}
 
 	b1, err := os.ReadFile(out1)
@@ -204,9 +204,11 @@ dependencies = [
 	raw := string(b1)
 	for _, wantPurl := range []string{
 		"pkg:golang/github.com/google/uuid@v1.6.0",
+		"pkg:golang/golang.org/x/sync@v0.11.0",
 		"pkg:maven/org.springframework.boot/spring-boot-starter-web@3.5.0",
 		"pkg:maven/io.micrometer/micrometer-registry-otlp@1.14.2",
 		"pkg:pypi/fastapi@0.115.6",
+		"pkg:pypi/pydantic@2.10.4",
 		"pkg:pypi/httpx@0.28.1",
 	} {
 		if !strings.Contains(raw, wantPurl) {
@@ -313,6 +315,36 @@ jobs:
 		t.Fatalf("expected VerifyCallerRepo to reject long-lived AWS_SECRET_ACCESS_KEY")
 	}
 
+	// Unpinned reusable-service-ci.yml ref and missing id-token: write also fail closed
+	if err := os.WriteFile(filepath.Join(wfDir, "ci.yml"), []byte(`name: ci
+on: [push]
+jobs:
+  ci:
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/reusable-service-ci.yml@main
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := reusableci.VerifyCallerRepo(badRepo); err == nil {
+		t.Fatalf("expected VerifyCallerRepo to reject unpinned @main ref")
+	}
+	if err := os.WriteFile(filepath.Join(wfDir, "ci.yml"), []byte(`name: ci
+on: [push]
+jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/reusable-service-ci.yml@ce37c01d912ebbb2d2073f356e0bb1cf8c7da615
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := reusableci.VerifyCallerRepo(badRepo); err == nil {
+		t.Fatalf("expected VerifyCallerRepo to reject missing id-token: write")
+	}
+	// Empty repo without .github/workflows is a clean no-op
+	if err := reusableci.VerifyCallerRepo(t.TempDir()); err != nil {
+		t.Fatalf("expected empty dir to pass VerifyCallerRepo, got %v", err)
+	}
+
 	// VerifyContainerFile checks pinned image + non-root USER
 	cDir := t.TempDir()
 	goodContainer := filepath.Join(cDir, "Containerfile")
@@ -324,7 +356,9 @@ jobs:
 	}
 
 	for _, badContent := range []string{
+		"ENTRYPOINT [\"java\"]\n",
 		"FROM eclipse-temurin:latest\nUSER 65532\n",
+		"FROM eclipse-temurin\nUSER 65532\n",
 		"FROM eclipse-temurin:25.0.2_10-jre-alpine\nUSER root\n",
 		"FROM eclipse-temurin:25.0.2_10-jre-alpine\nENTRYPOINT [\"java\"]\n",
 	} {
@@ -337,12 +371,19 @@ jobs:
 		}
 	}
 
-	// RunCLI end-to-end coverage
+	// RunCLI end-to-end coverage across all subcommands
+	root := repoRoot(t)
 	var out, errBuf bytes.Buffer
+	if code := reusableci.RunCLI(nil, &out, &errBuf); code == 0 {
+		t.Fatalf("expected non-zero exit code for empty args")
+	}
+
 	sbomOut := filepath.Join(cDir, "cli-sbom.json")
 	if err := os.WriteFile(filepath.Join(cDir, "go.mod"), []byte("module example.com/m\n\ngo 1.24\nrequire github.com/pkg/errors v0.9.1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	out.Reset()
+	errBuf.Reset()
 	if code := reusableci.RunCLI([]string{"sbom", "--root", cDir, "--out", sbomOut}, &out, &errBuf); code != 0 {
 		t.Fatalf("RunCLI sbom failed code=%d stderr=%s", code, errBuf.String())
 	}
@@ -357,12 +398,61 @@ jobs:
 	if code := reusableci.RunCLI([]string{"verify-container", "--file", goodContainer}, &out, &errBuf); code != 0 {
 		t.Fatalf("RunCLI verify-container failed: %s", errBuf.String())
 	}
+	if code := reusableci.RunCLI([]string{"verify-container", "--file", filepath.Join(cDir, "missing")}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected verify-container to fail on missing file")
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	wfFile := filepath.Join(root, ".github", "workflows", "reusable-service-ci.yml")
+	if code := reusableci.RunCLI([]string{"verify-workflow", "--file", wfFile}, &out, &errBuf); code != 0 {
+		t.Fatalf("RunCLI verify-workflow failed: %s", errBuf.String())
+	}
+	if code := reusableci.RunCLI([]string{"verify-workflow", "--file", filepath.Join(cDir, "missing.yml")}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected verify-workflow to fail on missing file")
+	}
+
+	syncTarget := t.TempDir()
+	out.Reset()
+	errBuf.Reset()
+	if code := reusableci.RunCLI([]string{
+		"sync-dir",
+		"--repo-dir", syncTarget,
+		"--repo-name", "EV_PnC_Consent_infra",
+		"--infra-ref", sampleInfraSHA,
+		"--language", "go",
+		"--build-container=false",
+		"--post-test-command", "go run ./cmd/consent-infra-check",
+	}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "changed=true") {
+		t.Fatalf("RunCLI sync-dir failed code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	if code := reusableci.RunCLI([]string{"sync-dir", "--repo-dir", syncTarget, "--repo-name", "bad", "--infra-ref", "not-sha"}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected sync-dir to fail on invalid SHA")
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := reusableci.RunCLI([]string{"verify-caller", "--root", syncTarget}, &out, &errBuf); code != 0 {
+		t.Fatalf("RunCLI verify-caller failed: %s", errBuf.String())
+	}
+	if code := reusableci.RunCLI([]string{"verify-caller", "--root", badRepo}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected verify-caller to fail on badRepo")
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := reusableci.RunCLI([]string{"list-repos", "--components", filepath.Join(root, "packaging", "components.csv")}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "EV_PnC_Consent_infra") {
+		t.Fatalf("RunCLI list-repos failed: %s / %s", out.String(), errBuf.String())
+	}
+	if code := reusableci.RunCLI([]string{"list-repos", "--components", filepath.Join(cDir, "missing.csv")}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected list-repos to fail on missing csv")
+	}
+
 	if code := reusableci.RunCLI([]string{"unknown-subcmd"}, &out, &errBuf); code == 0 {
 		t.Fatalf("expected non-zero exit code for unknown subcommand")
 	}
 
 	// Verify sync-reusable-ci-prs.sh rejects invalid args fail-closed
-	root := repoRoot(t)
 	script := filepath.Join(root, "scripts", "sync-reusable-ci-prs.sh")
 	cmd := exec.Command("bash", script)
 	if err := cmd.Run(); err == nil {

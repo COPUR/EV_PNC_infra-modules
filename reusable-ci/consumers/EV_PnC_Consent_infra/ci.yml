@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  service-ci:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/reusable-service-ci.yml@ce37c01d912ebbb2d2073f356e0bb1cf8c7da615 # EV_PNC_infra-modules
+    with:
+      infra-ref: ce37c01d912ebbb2d2073f356e0bb1cf8c7da615
+      repo-name: EV_PnC_Consent_infra
+      language: go
+      build-container: false
+      post-test-command: "go run ./cmd/consent-infra-check"
