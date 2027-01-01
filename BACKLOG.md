@@ -9,4 +9,4 @@
 
 ## Next Waves (Wave 2–3)
 - [ ] **INFM-06 (`P1-02`)**: Bind cloud-provider-specific Terraform resource providers once the Türkiye hosting provider selection card (`P1-02`) is finalized.
-- [ ] **INFM-07 (`X-10`)**: Add MirrorMaker 2 cross-DC replication Strimzi module after national-scale throughput baseline validation.
+- [x] **INFM-07 (`X-10`)**: Add MirrorMaker 2 cross-DC replication Strimzi module after national-scale throughput baseline validation (`PLT-65`).

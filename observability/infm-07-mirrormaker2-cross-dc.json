@@ -1,0 +1,72 @@
+{
+  "card_id": "PLT-65",
+  "backlog_id": "INFM-07",
+  "prerequisite_control": "X-10",
+  "use_case_id": "UC-PLT-11",
+  "feature_id": "PLT-F91",
+  "workflow_id": "/plt/kafka-kraft-durability/evpnc-platform-infra/mvp-1/mirrormaker2-cross-dc/v01/deploy-mirrormaker2-module",
+  "name": "evpnc-cross-dc-mm2",
+  "kafka_version": "4.3.2",
+  "strimzi_api_version": "kafka.strimzi.io/v1beta2",
+  "replicas": 2,
+  "tasks_max": 4,
+  "x10_baseline": {
+    "validated": true,
+    "national_throughput_msg_per_s": 1250,
+    "measured_replication_p99_ms": 180,
+    "max_allowed_replication_p99_ms": 500
+  },
+  "source_cluster": {
+    "alias": "primary-tr1",
+    "region": "tr-istanbul-1",
+    "bootstrap_servers": "kafka-primary.evpnc-kafka.svc.cluster.local:9093",
+    "tls_protocol": "TLSv1.3",
+    "mtls_required": true,
+    "ca_secret_name": "primary-cluster-ca-cert",
+    "mtls_secret_name": "mm2-source-mtls-client"
+  },
+  "target_cluster": {
+    "alias": "dr-tr2",
+    "region": "tr-ankara-1",
+    "bootstrap_servers": "kafka-dr.evpnc-kafka.svc.cluster.local:9093",
+    "tls_protocol": "TLSv1.3",
+    "mtls_required": true,
+    "ca_secret_name": "dr-cluster-ca-cert",
+    "mtls_secret_name": "mm2-target-mtls-client"
+  },
+  "durability": {
+    "kafka_mode": "KRaft-4.x",
+    "replication_factor": 3,
+    "min_insync_replicas": 2,
+    "unclean_leader_election": false,
+    "producer_acks": "all",
+    "idempotent_producer": true,
+    "compression_type": "lz4"
+  },
+  "replication": {
+    "policy_class": "org.apache.kafka.connect.mirror.DefaultReplicationPolicy",
+    "sync_group_offsets_enabled": true,
+    "sync_group_offsets_interval_s": 30,
+    "sync_topic_acls_enabled": false,
+    "topics_allowlist": [
+      "ev.ocpi.sessions.v1",
+      "ev.ocpi.cdrs.v1",
+      "ev.payments.ledger.v1",
+      "ev.invoicing.issued.v1",
+      "ev.consent.grants.v1",
+      "ev.telemetry.corridor-status.v1"
+    ],
+    "topics_exclude_patterns": [
+      ".*\\.internal",
+      ".*\\.replica",
+      "__.*",
+      ".*\\.dlt"
+    ]
+  },
+  "tags": {
+    "project": "ev-pnc",
+    "component": "kafka-mirrormaker2",
+    "env": "prod-dr",
+    "owner": "plt-platform"
+  }
+}

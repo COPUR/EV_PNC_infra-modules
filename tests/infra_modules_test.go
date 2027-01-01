@@ -14,6 +14,7 @@ var expectedModules = []string{
 	"postgres-ha",
 	"redis-cache",
 	"kafka-strimzi-topics",
+	"kafka-strimzi-mirrormaker2",
 	"worm-object-storage",
 	"mtls-gateway",
 }
