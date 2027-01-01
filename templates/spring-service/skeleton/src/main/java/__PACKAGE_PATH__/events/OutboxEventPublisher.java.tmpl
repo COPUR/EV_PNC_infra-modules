@@ -1,0 +1,34 @@
+package {{PACKAGE_NAME}}.events;
+
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.UUID;
+
+/**
+ * Publishes domain events inside a database transaction so Spring Modulith persists each
+ * event in the JDBC EventPublicationRegistry (event_publication table) before externalizing to Kafka.
+ */
+@Service
+public class OutboxEventPublisher {
+
+    private final ApplicationEventPublisher eventPublisher;
+
+    public OutboxEventPublisher(ApplicationEventPublisher eventPublisher) {
+        this.eventPublisher = eventPublisher;
+    }
+
+    @Transactional
+    public SampleDomainEvent publishThroughOutbox(String aggregateId, String payload) {
+        SampleDomainEvent event = new SampleDomainEvent(
+                UUID.randomUUID(),
+                aggregateId,
+                payload,
+                Instant.now()
+        );
+        eventPublisher.publishEvent(event);
+        return event;
+    }
+}

@@ -1,0 +1,32 @@
+package {{PACKAGE_NAME}}.adapters;
+
+import {{PACKAGE_NAME}}.application.port.OutboxPublicationPort;
+import {{PACKAGE_NAME}}.domain.EventEnvelope;
+import {{PACKAGE_NAME}}.events.OutboxEventPublisher;
+import {{PACKAGE_NAME}}.events.SampleDomainEvent;
+import org.springframework.stereotype.Component;
+
+/**
+ * Outbound adapter bridging the hexagonal OutboxPublicationPort to Spring Modulith's
+ * transactional EventPublicationRegistry.
+ */
+@Component
+public class ModulithOutboxPublicationAdapter implements OutboxPublicationPort {
+
+    private final OutboxEventPublisher publisher;
+
+    public ModulithOutboxPublicationAdapter(OutboxEventPublisher publisher) {
+        this.publisher = publisher;
+    }
+
+    @Override
+    public EventEnvelope publish(String aggregateId, String payload) {
+        SampleDomainEvent event = publisher.publishThroughOutbox(aggregateId, payload);
+        return new EventEnvelope(
+                event.eventId(),
+                event.aggregateId(),
+                event.payload(),
+                event.occurredAt()
+        );
+    }
+}

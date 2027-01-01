@@ -1,0 +1,79 @@
+package {{PACKAGE_NAME}}.messaging;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.header.internals.RecordHeader;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.kafka.core.KafkaOperations;
+import org.springframework.kafka.listener.CommonErrorHandler;
+import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
+import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
+
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Configures exponential-backoff retry and a per-consumer-group Dead-Letter Topic
+ * (<topic>.<consumerGroup>.dlt) carrying the explicit x-dlt-reason header and firing
+ * the evpnc.kafka.dlt.published.total Micrometer alarm counter.
+ */
+@Configuration
+public class KafkaRetryAndDltConfig {
+
+    public static final String DLT_REASON_HEADER = "x-dlt-reason";
+    public static final String DLT_CONSUMER_GROUP_HEADER = "x-dlt-consumer-group";
+    public static final String DLT_ALARM_METRIC = "evpnc.kafka.dlt.published.total";
+
+    private static final Logger log = LoggerFactory.getLogger(KafkaRetryAndDltConfig.class);
+
+    @Bean
+    public CommonErrorHandler kafkaCommonErrorHandler(
+            KafkaOperations<Object, Object> kafkaOperations,
+            MeterRegistry meterRegistry,
+            @Value("${service.messaging.consumer-group:{{CONSUMER_GROUP}}}") String consumerGroup,
+            @Value("${service.messaging.max-retries:3}") int maxRetries,
+            @Value("${service.messaging.initial-backoff-ms:250}") long initialBackoffMs,
+            @Value("${service.messaging.backoff-multiplier:2.0}") double multiplier
+    ) {
+        DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
+                kafkaOperations,
+                (record, ex) -> {
+                    String dltTopic = record.topic() + "." + consumerGroup + ".dlt";
+                    String reason = ex.getCause() != null ? ex.getCause().getMessage() : ex.getMessage();
+                    if (reason == null || reason.isBlank()) {
+                        reason = ex.getClass().getSimpleName();
+                    }
+                    meterRegistry.counter(
+                            DLT_ALARM_METRIC,
+                            "consumer_group", consumerGroup,
+                            "topic", record.topic(),
+                            "exception", ex.getClass().getSimpleName()
+                    ).increment();
+                    log.error("DLT_ALARM consumerGroup={} dltTopic={} partition={} offset={} reason={}",
+                            consumerGroup, dltTopic, record.partition(), record.offset(), reason);
+                    return new TopicPartition(dltTopic, record.partition());
+                }
+        );
+
+        recoverer.setHeadersFunction((record, ex) -> {
+            String reason = ex.getCause() != null ? ex.getCause().getMessage() : ex.getMessage();
+            if (reason == null || reason.isBlank()) {
+                reason = ex.getClass().getSimpleName();
+            }
+            RecordHeaders headers = new RecordHeaders();
+            headers.add(new RecordHeader(DLT_REASON_HEADER, reason.getBytes(StandardCharsets.UTF_8)));
+            headers.add(new RecordHeader(DLT_CONSUMER_GROUP_HEADER, consumerGroup.getBytes(StandardCharsets.UTF_8)));
+            return headers;
+        });
+
+        ExponentialBackOffWithMaxRetries backOff = new ExponentialBackOffWithMaxRetries(maxRetries);
+        backOff.setInitialInterval(initialBackoffMs);
+        backOff.setMultiplier(multiplier);
+        return new DefaultErrorHandler(recoverer, backOff);
+    }
+}

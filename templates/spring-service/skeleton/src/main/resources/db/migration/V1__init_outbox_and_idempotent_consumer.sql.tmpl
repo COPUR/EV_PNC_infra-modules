@@ -1,0 +1,22 @@
+-- Spring Modulith transactional outbox publication registry (X-05 / PLT-3)
+CREATE TABLE IF NOT EXISTS event_publication (
+    id               UUID                     NOT NULL PRIMARY KEY,
+    listener_id      VARCHAR(512)             NOT NULL,
+    event_type       VARCHAR(512)             NOT NULL,
+    serialized_event TEXT                     NOT NULL,
+    publication_date TIMESTAMP WITH TIME ZONE NOT NULL,
+    completion_date  TIMESTAMP WITH TIME ZONE NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_event_publication_incomplete
+    ON event_publication (publication_date)
+    WHERE completion_date IS NULL;
+
+-- Idempotent Kafka consumer inbox enforcing a unique (consumer_name, event_id) index
+CREATE TABLE IF NOT EXISTS consumed_event_inbox (
+    id            BIGSERIAL                PRIMARY KEY,
+    consumer_name VARCHAR(255)             NOT NULL,
+    event_id      UUID                     NOT NULL,
+    consumed_at   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_consumed_event_consumer_event UNIQUE (consumer_name, event_id)
+);

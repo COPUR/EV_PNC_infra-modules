@@ -1,0 +1,36 @@
+package {{PACKAGE_NAME}}.events;
+
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/v1/events")
+public class EventCommandController {
+
+    private final OutboxEventPublisher outboxPublisher;
+
+    public EventCommandController(OutboxEventPublisher outboxPublisher) {
+        this.outboxPublisher = outboxPublisher;
+    }
+
+    public record PublishEventRequest(String aggregateId, String payload) {
+    }
+
+    public record PublishEventResponse(UUID eventId, String aggregateId) {
+    }
+
+    @PostMapping
+    public ResponseEntity<PublishEventResponse> enqueue(@RequestBody PublishEventRequest request) {
+        SampleDomainEvent published = outboxPublisher.publishThroughOutbox(
+                request.aggregateId(),
+                request.payload()
+        );
+        return ResponseEntity.accepted()
+                .body(new PublishEventResponse(published.eventId(), published.aggregateId()));
+    }
+}

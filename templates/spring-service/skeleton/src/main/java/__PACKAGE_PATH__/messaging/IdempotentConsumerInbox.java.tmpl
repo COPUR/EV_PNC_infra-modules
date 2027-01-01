@@ -1,0 +1,41 @@
+package {{PACKAGE_NAME}}.messaging;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * Enforces idempotent event consumption backed by the unique (consumer_name, event_id)
+ * database index on consumed_event_inbox.
+ */
+@Repository
+public class IdempotentConsumerInbox {
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public IdempotentConsumerInbox(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean tryClaim(String consumerName, UUID eventId) {
+        if (consumerName == null || consumerName.isBlank()) {
+            throw new IllegalArgumentException("consumerName must not be blank");
+        }
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        int inserted = jdbcTemplate.update(
+                """
+                INSERT INTO consumed_event_inbox (consumer_name, event_id, consumed_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT (consumer_name, event_id) DO NOTHING
+                """,
+                consumerName.trim(),
+                eventId
+        );
+        return inserted == 1;
+    }
+}
