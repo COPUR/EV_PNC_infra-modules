@@ -78,7 +78,7 @@ func TestHelmLibraryChartEnforcesNonRootAndProbes(t *testing.T) {
 
 func TestReusableWorkflowsAndZeroPythonStandard(t *testing.T) {
 	root := repoRoot(t)
-	for _, wf := range []string{"reusable-java-ci.yml", "reusable-go-ci.yml", "packaging-check.yml", "ci-auditor.yml", "ci-approver.yml", "ci-reviewer.yml"} {
+	for _, wf := range []string{"reusable-java-ci.yml", "reusable-go-ci.yml", "packaging-check.yml", "ci-api-contract-gate.yml", "ci-auditor.yml", "ci-approver.yml", "ci-reviewer.yml"} {
 		b, err := os.ReadFile(filepath.Join(root, ".github", "workflows", wf))
 		if err != nil || !strings.Contains(string(b), "workflow_call:") {
 			t.Fatalf("workflow %s missing or lacks workflow_call", wf)

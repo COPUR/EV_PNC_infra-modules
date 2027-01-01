@@ -102,6 +102,35 @@ paths: {}
 		t.Fatalf("expected exit 1 on breaking OpenAPI diff, got %d", code)
 	}
 
+	// Additional CLI fail-closed branches: missing manifest, invalid manifest, drifted/missing README, missing/invalid head/base OpenAPI.
+	if code := run([]string{"--manifest", filepath.Join(dir, "missing.yaml")}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on missing manifest, got %d", code)
+	}
+	badManifest := filepath.Join(dir, "bad-manifest.yaml")
+	_ = os.WriteFile(badManifest, []byte(`schemaVersion: "9.9.9"`), 0o600)
+	if code := run([]string{"--manifest", badManifest, "--sarif", sarifPath}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on invalid manifest schema, got %d", code)
+	}
+	if code := run([]string{"--manifest", manifestPath, "--readme", filepath.Join(dir, "missing-readme.md")}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on missing README, got %d", code)
+	}
+	driftedReadme := filepath.Join(dir, "drifted-readme.md")
+	_ = os.WriteFile(driftedReadme, []byte("# Drifted\n"), 0o600)
+	if code := run([]string{"--manifest", manifestPath, "--readme", driftedReadme}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on drifted README, got %d", code)
+	}
+	if code := run([]string{"--manifest", manifestPath, "--head-openapi", filepath.Join(dir, "no.yaml")}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on missing head OpenAPI, got %d", code)
+	}
+	badSpec := filepath.Join(dir, "bad-spec.yaml")
+	_ = os.WriteFile(badSpec, []byte(`swagger: "1.2"`), 0o600)
+	if code := run([]string{"--manifest", manifestPath, "--head-openapi", badSpec}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on unconvertible Swagger 1.2 spec, got %d", code)
+	}
+	if code := run([]string{"--manifest", manifestPath, "--head-openapi", specPath, "--base-openapi", filepath.Join(dir, "no-base.yaml")}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on missing base OpenAPI, got %d", code)
+	}
+
 	origArgs := os.Args
 	origExit := exitFunc
 	defer func() {

@@ -383,7 +383,160 @@ interfaces: []
 	if err != nil {
 		t.Fatal(err)
 	}
+	emptyReadme := "# Docs\n\n" + contractgate.RenderReadmeSections(emptyManifest, "")
+	if err := contractgate.ValidateReadmeSync(emptyManifest, emptyReadme); err != nil {
+		t.Fatalf("expected empty interfaces README sync to pass: %v", err)
+	}
 	if err := contractgate.ValidateReadmeSync(emptyManifest, "# README without sections 2 and 3\n"); err == nil {
 		t.Fatal("expected drifted README to fail ValidateReadmeSync")
+	}
+	if err := contractgate.ValidateReadmeSync(emptyManifest, "## 2. Exposed services and contracts\n"); err == nil {
+		t.Fatal("expected missing Section 3 to fail ValidateReadmeSync")
+	}
+	if err := contractgate.ValidateReadmeSync(emptyManifest, "## 2. Exposed services and contracts\n## 3. ASP registration\n"); err == nil {
+		t.Fatal("expected drifted Section 3 shard/product to fail ValidateReadmeSync")
+	}
+	if err := contractgate.ValidateReadmeSync(emptyManifest, "## 2. Exposed services and contracts\nwrong\n## 3. ASP registration\nev-pnc-platform sources/COPUR/EV_PNC_docs/api-manifest.yaml\n"); err == nil {
+		t.Fatal("expected missing none-marker in Section 2 to fail ValidateReadmeSync")
+	}
+
+	// Valid MCP manifest + README sync + extra manifest branch checks.
+	mcpManifest, err := contractgate.ParseAndValidateManifest([]byte(`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "plt-mcp", ownerSquad: "PLT", repository: "COPUR/EV_PNC_docs"}
+interfaces:
+  - id: "plt-tools"
+    kind: "mcp"
+    specVersion: "2025-06-18"
+    version: "1.0.0"
+    exposure: "internal"
+    dataClassification: "internal"
+    lifecycle: "deprecated"
+    sunsetAt: "2027-06-01"
+    mcp:
+      serverJsonPath: "mcp/server.json"
+      transport: "streamable-http"
+      capabilities: {tools: true, resources: false, prompts: false}
+`))
+	if err != nil {
+		t.Fatalf("expected valid MCP manifest to pass: %v", err)
+	}
+	mcpReadme := contractgate.RenderReadmeSections(mcpManifest, "abc1234")
+	if err := contractgate.ValidateReadmeSync(mcpManifest, mcpReadme); err != nil {
+		t.Fatalf("expected MCP README sync to pass: %v", err)
+	}
+	if err := contractgate.ValidateReadmeSync(mcpManifest, strings.ReplaceAll(mcpReadme, "1.0.0", "9.9.9")); err == nil {
+		t.Fatal("expected drifted interface version in README Section 2 to fail")
+	}
+
+	moreBadManifests := []string{
+		`unknownField: true`,
+		`schemaVersion: "2.0.0"`,
+		`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "BAD_ID", ownerSquad: "", repository: "invalid"}
+interfaces: []`,
+		`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "ok-svc", ownerSquad: "PLT", repository: "COPUR/EV_PNC_docs"}
+interfaces:
+  - {id: "i1", kind: "soap", specVersion: "1.0", version: "1.0.0", exposure: "internal", dataClassification: "internal", lifecycle: "active"}`,
+		`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "ok-svc", ownerSquad: "PLT", repository: "COPUR/EV_PNC_docs"}
+interfaces:
+  - {id: "ok-id", kind: "openapi", specVersion: "3.1.0", version: "1.0.0", exposure: "invalid", dataClassification: "internal", lifecycle: "active"}`,
+		`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "ok-svc", ownerSquad: "PLT", repository: "COPUR/EV_PNC_docs"}
+interfaces:
+  - {id: "ok-id", kind: "openapi", specVersion: "3.1.0", version: "1.0.0", exposure: "internal", dataClassification: "invalid", lifecycle: "active"}`,
+		`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "ok-svc", ownerSquad: "PLT", repository: "COPUR/EV_PNC_docs"}
+interfaces:
+  - {id: "ok-id", kind: "openapi", specVersion: "3.1.0", version: "1.0.0", exposure: "internal", dataClassification: "internal", lifecycle: "invalid"}`,
+		`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "ok-svc", ownerSquad: "PLT", repository: "COPUR/EV_PNC_docs"}
+interfaces:
+  - {id: "ok-id", kind: "openapi", specVersion: "3.1.0", version: "1.0.0", exposure: "internal", dataClassification: "internal", lifecycle: "deprecated"}`,
+		`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "ok-svc", ownerSquad: "PLT", repository: "COPUR/EV_PNC_docs"}
+interfaces:
+  - {id: "ok-id", kind: "openapi", specVersion: "3.1.0", version: "1.0.0", specPath: "../escape.yaml", exposure: "internal", dataClassification: "internal", lifecycle: "active"}`,
+		`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "ok-svc", ownerSquad: "PLT", repository: "COPUR/EV_PNC_docs"}
+interfaces:
+  - id: "ok-id"
+    kind: "openapi"
+    specVersion: "3.1.0"
+    version: "1.0.0"
+    specPath: "api/openapi.yaml"
+    exposure: "public"
+    dataClassification: "public"
+    lifecycle: "active"
+    gateway: {basePath: "http://127.0.0.1/api", authPolicyRef: "jwt", rateLimitProfile: "standart"}`,
+		`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "ok-svc", ownerSquad: "PLT", repository: "COPUR/EV_PNC_docs"}
+interfaces:
+  - id: "ok-id"
+    kind: "avro"
+    specVersion: "1.12.0"
+    version: "1.0.0"
+    specPath: "a.avsc"
+    exposure: "public"
+    dataClassification: "public"
+    lifecycle: "active"
+    gateway: {basePath: "/ev", authPolicyRef: "jwt", rateLimitProfile: "standart"}`,
+		`schemaVersion: "1.0.0"
+product: "ev-pnc-platform"
+service: {id: "ok-svc", ownerSquad: "PLT", repository: "COPUR/EV_PNC_docs"}
+interfaces:
+  - {id: "ok-id", kind: "mcp", specVersion: "1.0", version: "1.0.0", exposure: "internal", dataClassification: "internal", lifecycle: "active"}`,
+	}
+	for idx, raw := range moreBadManifests {
+		if _, err := contractgate.ParseAndValidateManifest([]byte(raw)); err == nil {
+			t.Fatalf("moreBadManifests[%d] expected error, got nil", idx)
+		}
+	}
+
+	// Swagger 2.0 body parameter conversion & additional normalization error branches.
+	swBody := `swagger: "2.0"
+info: {title: "Body API", version: "1.0.0"}
+paths:
+  /orders:
+    post:
+      parameters:
+        - {name: "payload", in: "body", required: true, schema: {type: "object"}}
+        - {name: "hdr", in: "header", required: false, schema: {type: "string"}}
+      responses:
+        "201": {description: "created"}
+`
+	if normBody, _, err := contractgate.NormalizeToOpenAPI31([]byte(swBody)); err != nil || !strings.Contains(string(normBody), `"requestBody"`) {
+		t.Fatalf("expected Swagger 2.0 body parameter conversion to requestBody, got err=%v %s", err, string(normBody))
+	}
+	for _, badSpec := range []string{`swagger: "1.2"`, `info: {title: "no version"}`, `openapi: "3.1.0"`, `swagger: "2.0"`} {
+		if _, _, err := contractgate.NormalizeToOpenAPI31([]byte(badSpec)); err == nil {
+			t.Fatalf("expected NormalizeToOpenAPI31 error on %q", badSpec)
+		}
+	}
+
+	// ValidateReusableWorkflow negative branches.
+	if err := contractgate.ValidateReusableWorkflow(filepath.Join(t.TempDir(), "missing.yml")); err == nil {
+		t.Fatal("expected missing workflow to fail")
+	}
+	badWf := filepath.Join(t.TempDir(), "bad-wf.yml")
+	_ = os.WriteFile(badWf, []byte("name: incomplete\n"), 0o600)
+	if err := contractgate.ValidateReusableWorkflow(badWf); err == nil {
+		t.Fatal("expected incomplete workflow to fail")
+	}
+	unpinnedWf := filepath.Join(t.TempDir(), "unpinned.yml")
+	_ = os.WriteFile(unpinnedWf, []byte("workflow_call:\ncontracts-ref:\nrunner:\ncontents: read\n${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}\ngithub.com/oasdiff/oasdiff@v1.41.0\n./cmd/pnc-contract-gate\n--sarif\nuses: actions/checkout@v4\n"), 0o600)
+	if err := contractgate.ValidateReusableWorkflow(unpinnedWf); err == nil {
+		t.Fatal("expected unpinned action in workflow to fail")
 	}
 }
