@@ -221,3 +221,77 @@ func TestPLT41OcpiModelDirectGeneratedEditAndADREnforcement(t *testing.T) {
 		t.Fatalf("expected rc=0 when semver bumped and ADR-0099 exists, got rc=%d out=%s err=%s", rc, out.String(), errB.String())
 	}
 }
+
+func TestPLT41AdditionalFailClosedAndClassifyBranches(t *testing.T) {
+	var out, errB bytes.Buffer
+	// CLI flag validation fail-closed cases.
+	for _, argv := range [][]string{
+		{"check"},
+		{"deps"},
+		{"deps", "--components", "/no/such/components.csv", "--repo", "EV_PNC_telemetry"},
+		{"model"},
+		{"verify-workflow", "--workflow", "/no/such/workflow.yml"},
+	} {
+		out.Reset()
+		errB.Reset()
+		if rc := RunChangeRulesCLI(argv, &out, &errB); rc == 0 {
+			t.Errorf("argv %v: expected non-zero exit code", argv)
+		}
+	}
+
+	// ReadComponents fail-closed cases (missing column, invalid abstractness, zone of uselessness).
+	if _, _, err := ReadComponents("component,repo\nx,R\n"); err == nil {
+		t.Error("expected missing column error")
+	}
+	if _, _, err := ReadComponents(testHeader + "x,R,k,not-a-float,\n"); err == nil {
+		t.Error("expected invalid abstractness error")
+	}
+	res, err := Analyze(testHeader + "abs,R1,api,1.0,dep\ndep,R2,lib,0.5,\n")
+	if err != nil || !res.Failed() || !strings.Contains(res.Report, "zone of uselessness") {
+		t.Errorf("expected zone of uselessness failure, got res=%+v err=%v", res, err)
+	}
+
+	// Classify edge cases: patch annotations, minLength relaxation/tightening, items recursion, non-map major, semver errors.
+	if got := Classify("old", 42); got != "major" {
+		t.Errorf("expected major for non-map values, got %s", got)
+	}
+	oldSchema := map[string]any{
+		"description": "v1",
+		"x-note":      "a",
+		"minLength":   float64(4),
+		"maxLength":   float64(10),
+		"items":       map[string]any{"properties": map[string]any{"a": map[string]any{"type": "string"}}},
+	}
+	patchSchema := map[string]any{
+		"description": "v2",
+		"x-note":      "b",
+		"minLength":   float64(4),
+		"maxLength":   float64(10),
+		"items":       map[string]any{"properties": map[string]any{"a": map[string]any{"type": "string"}}},
+	}
+	if got := Classify(oldSchema, patchSchema); got != "patch" {
+		t.Errorf("expected patch, got %s", got)
+	}
+	minorSchema := map[string]any{
+		"description": "v2",
+		"x-note":      "b",
+		"minLength":   float64(2),
+		"items":       map[string]any{"properties": map[string]any{"a": map[string]any{"type": "string"}, "b": map[string]any{"type": "string"}}},
+	}
+	if got := Classify(oldSchema, minorSchema); got != "minor" {
+		t.Errorf("expected minor when minLength lowered and maxLength lifted, got %s", got)
+	}
+	majorSchema := map[string]any{
+		"minLength": float64(8),
+		"maxLength": float64(5),
+	}
+	if got := Classify(oldSchema, majorSchema); got != "major" {
+		t.Errorf("expected major when minLength raised or maxLength lowered, got %s", got)
+	}
+	if _, err := ParseSemver("not-semver"); err == nil {
+		t.Error("expected ParseSemver error")
+	}
+	if ok, err := BumpedEnough("0.1.0", "0.1.1", "patch"); err != nil || !ok {
+		t.Errorf("expected 0.1.0 -> 0.1.1 to satisfy patch, ok=%v err=%v", ok, err)
+	}
+}

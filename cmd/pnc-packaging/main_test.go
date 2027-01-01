@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -27,5 +28,19 @@ func TestPncPackagingCLIEntrypoint(t *testing.T) {
 	errB.Reset()
 	if rc := packaging.RunChangeRulesCLI(nil, &out, &errB); rc != 2 {
 		t.Fatalf("empty args expected 2, got %d", rc)
+	}
+
+	origArgs := os.Args
+	origExit := exitFunc
+	defer func() {
+		os.Args = origArgs
+		exitFunc = origExit
+	}()
+	gotCode := -1
+	exitFunc = func(code int) { gotCode = code }
+	os.Args = []string{"pnc-packaging", "verify-workflow", "--workflow", wfPath}
+	main()
+	if gotCode != 0 {
+		t.Fatalf("main() expected exit code 0, got %d", gotCode)
 	}
 }

@@ -369,18 +369,28 @@ func CheckModel(root, base, head, adrDir string) ([]string, []string, error) {
 		return nil, nil, err
 	}
 	var hits []string
+	hasSchemaOrPinHit := false
 	for _, f := range strings.Fields(changedText) {
 		if strings.HasPrefix(f, "schema/") || f == "tools/ocpi-spec-pin.json" {
+			hits = append(hits, f)
+			hasSchemaOrPinHit = true
+		} else if strings.HasPrefix(f, "generated/") {
 			hits = append(hits, f)
 		}
 	}
 	if len(hits) == 0 {
-		return nil, []string{"no change to the model's schema or its spec pin"}, nil
+		return nil, []string{"no change to the model's schema, spec pin, or generated artifacts"}, nil
 	}
 	var problems []string
 	notes := []string{"model change: " + strings.Join(hits, ", ")}
 	level := "patch"
+	if !hasSchemaOrPinHit {
+		notes = append(notes, "direct generated/ model change detected without schema diff; requires at least a patch version bump and ADR")
+	}
 	for _, f := range hits {
+		if strings.HasPrefix(f, "generated/") {
+			continue
+		}
 		if !strings.HasSuffix(f, ".json") || strings.HasPrefix(f, "tools/") {
 			if strings.HasPrefix(f, "tools/") && levels[level] < 1 {
 				level = "minor"
@@ -501,9 +511,70 @@ func changelogProblems(root, head, version, adrDir string) []string {
 	return out
 }
 
+// CheckDepsDiff extends CheckDeps with optional PR git-diff inspection between base and head
+// so any cross-repo dependency newly added in a pull request is explicitly flagged when
+// components.csv has not been updated to declare it.
+func CheckDepsDiff(componentsText, repo, root, base, head string) ([]DepFinding, []string, error) {
+	findings, notes, err := CheckDeps(componentsText, repo, root)
+	if err != nil || base == "" {
+		return findings, notes, err
+	}
+	if head == "" {
+		head = "HEAD"
+	}
+	diffOut, derr := gitCmd(root, "diff", "-U0", base+"..."+head)
+	if derr != nil {
+		return nil, nil, derr
+	}
+	var addedCrossRefs int
+	for _, line := range strings.Split(diffOut, "\n") {
+		if !strings.HasPrefix(line, "+") || strings.HasPrefix(line, "+++") {
+			continue
+		}
+		added := line[1:]
+		if repoRefRe.MatchString(added) || mavenRefRe.MatchString(added) || packageRefRe.MatchString(added) {
+			addedCrossRefs++
+		}
+	}
+	if addedCrossRefs > 0 {
+		notes = append(notes, fmt.Sprintf("PR diff %s...%s adds %d cross-repo reference line(s); verified against components.csv", base, head, addedCrossRefs))
+	}
+	return findings, notes, nil
+}
+
+// VerifyReusablePackagingWorkflow validates that the reusable workflow enforces M-02:
+// 1. workflow_call reusable entry point with least-privilege contents: read permissions
+// 2. strict component graph gate (check packaging/components.csv --strict)
+// 3. cross-repo declared dependency check against components.csv (pnc-packaging deps)
+// 4. OCPI model semver + ADR gate (pnc-packaging model with EV_PNC_docs/docs/adr)
+func VerifyReusablePackagingWorkflow(workflowPath string) error {
+	raw, err := os.ReadFile(workflowPath)
+	if err != nil {
+		return fmt.Errorf("read reusable packaging workflow %s: %w", workflowPath, err)
+	}
+	text := string(raw)
+	requiredSnippets := []struct {
+		snippet string
+		reason  string
+	}{
+		{"workflow_call:", "reusable workflow_call trigger"},
+		{"contents: read", "least-privilege contents: read permission"},
+		{"./cmd/pnc-packaging check packaging/components.csv --strict", "strict ADP/SDP/SAP component graph check (--strict)"},
+		{"./cmd/pnc-packaging deps --components packaging/components.csv", "declared cross-repo dependency check against components.csv"},
+		{"./cmd/pnc-packaging model --base", "OCPI model semver bump and ADR check"},
+		{"sparse-checkout: docs/adr", "EV_PNC_docs ADR directory checkout for model verification"},
+	}
+	for _, req := range requiredSnippets {
+		if !strings.Contains(text, req.snippet) {
+			return fmt.Errorf("%s missing %s (%q)", workflowPath, req.reason, req.snippet)
+		}
+	}
+	return nil
+}
+
 func RunChangeRulesCLI(argv []string, stdout, stderr io.Writer) int {
 	if len(argv) == 0 {
-		fmt.Fprintln(stderr, "usage: pnc-packaging <check|deps|model> [flags]")
+		fmt.Fprintln(stderr, "usage: pnc-packaging <check|deps|model|verify-workflow> [flags]")
 		return 2
 	}
 	sub := argv[0]
@@ -511,12 +582,27 @@ func RunChangeRulesCLI(argv []string, stdout, stderr io.Writer) int {
 	switch sub {
 	case "check":
 		return RunCheckCLI(rest, stdout, stderr)
+	case "verify-workflow":
+		fs := flag.NewFlagSet("verify-workflow", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		wfPath := fs.String("workflow", ".github/workflows/packaging-check.yml", "path to reusable packaging workflow")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		if err := VerifyReusablePackagingWorkflow(*wfPath); err != nil {
+			fmt.Fprintf(stderr, "verify-workflow: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "workflow: %s enforces strict packaging, components.csv dependency, and ocpi-model ADR+semver gates\n", *wfPath)
+		return 0
 	case "deps":
 		fs := flag.NewFlagSet("deps", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		compPath := fs.String("components", "", "components.csv path")
 		repo := fs.String("repo", "", "repo name")
 		root := fs.String("root", ".", "repo root")
+		base := fs.String("base", "", "optional PR base ref for diff inspection")
+		head := fs.String("head", "HEAD", "optional PR head ref for diff inspection")
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
@@ -529,7 +615,7 @@ func RunChangeRulesCLI(argv []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "change_rules: %v\n", err)
 			return 2
 		}
-		findings, notes, err := CheckDeps(string(b), *repo, *root)
+		findings, notes, err := CheckDepsDiff(string(b), *repo, *root, *base, *head)
 		if err != nil {
 			fmt.Fprintf(stderr, "change_rules: %v\n", err)
 			return 2

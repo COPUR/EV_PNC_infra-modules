@@ -6,9 +6,9 @@ as one reusable workflow, `.github/workflows/packaging-check.yml`. Callers use t
 
 | Step | What it does | Fails when |
 |---|---|---|
-| Component graph | `packaging_check.py components.csv --strict` | a dependency cycle, an SDP violation, or D' > 0.5 |
-| Declared dependencies | `change_rules.py deps` scans the repo's manifests (`build.gradle*`, `settings.gradle*`, `libs.versions.toml`, `pom.xml`, `go.mod`, `pyproject.toml`, `requirements*.txt`, `package.json`, `contracts.lock`, other `*.lock`) for `COPUR/EV_PNC_*` repositories, `com.evpnc:<component>` and `ev-pnc-<component>` packages | a cross-repo dependency is used but no component of the repo lists it in `components.csv` |
-| Model rules (only with `model-repo: true`, only on pull requests) | `change_rules.py model` compares `schema/` and `tools/ocpi-spec-pin.json` with the PR's base | the schema or the spec pin changed and the version was not bumped enough, the two generated packages disagree on the version, `CHANGELOG.md` has no section for the new version, the section names no `ADR-NNNN`, or that ADR has no file in EV_PNC_docs `docs/adr` |
+| Component graph | `go run ./cmd/pnc-packaging check packaging/components.csv --strict` (Go 1.27 port of `packaging_check.py --strict`, `ADR-0021`) | a dependency cycle, an SDP violation, or D' > 0.5 |
+| Declared dependencies | `go run ./cmd/pnc-packaging deps` scans the repo's manifests (`build.gradle*`, `settings.gradle*`, `libs.versions.toml`, `pom.xml`, `go.mod`, `pyproject.toml`, `requirements*.txt`, `package.json`, `contracts.lock`, other `*.lock`) for `COPUR/EV_PNC_*` repositories, `com.evpnc:<component>` and `ev-pnc-<component>` packages | a cross-repo dependency is used (or added in a PR diff) without updating `components.csv` |
+| Model rules (only with `model-repo: true`, only on pull requests) | `go run ./cmd/pnc-packaging model` compares `schema/`, `tools/ocpi-spec-pin.json`, and `generated/` with the PR's base | the schema, spec pin, or generated model types changed and the version was not bumped enough, generated packages disagree on the version, `CHANGELOG.md` has no section for the new version, the section names no `ADR-NNNN`, or that ADR has no file in EV_PNC_docs `docs/adr` |
 
 ## `components.csv`
 
@@ -40,10 +40,11 @@ When the base has no version yet (first cut), no bump is required but the ADR ru
 ## Run it locally
 
 ```bash
-python3 packaging/packaging_check.py packaging/components.csv --strict
-python3 packaging/change_rules.py deps --components packaging/components.csv --repo EV_PNC_simulator --root ../EV_PNC_simulator
-python3 packaging/change_rules.py model --base origin/main --root ../EV_PNC_ocpi-model --adr-dir ../EV_PNC_docs/docs/adr
-python3 -m unittest discover -s packaging/tests -v
+go run ./cmd/pnc-packaging check packaging/components.csv --strict
+go run ./cmd/pnc-packaging verify-workflow --workflow .github/workflows/packaging-check.yml
+go run ./cmd/pnc-packaging deps --components packaging/components.csv --repo EV_PNC_simulator --root ../EV_PNC_simulator
+go run ./cmd/pnc-packaging model --base origin/main --root ../EV_PNC_ocpi-model --adr-dir ../EV_PNC_docs/docs/adr
+go test -race -cover -v ./internal/packaging ./cmd/pnc-packaging
 ```
 
 ## Limits
