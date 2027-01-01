@@ -1,0 +1,342 @@
+name: reusable-service-ci
+
+on:
+  workflow_call:
+    inputs:
+      language:
+        description: Target stack selector (auto, java, go, or python)
+        type: string
+        default: "auto"
+      java-version:
+        description: Temurin Java version for Gradle/Maven builds
+        type: string
+        default: "25"
+      go-version:
+        description: Go toolchain version selector
+        type: string
+        default: "1.24.x"
+      python-version:
+        description: Python version selector
+        type: string
+        default: "3.12"
+      gradle-task:
+        description: Gradle verification task
+        type: string
+        default: "check"
+      post-test-command:
+        description: Optional repository-defined verification command run after build/test
+        type: string
+        default: ""
+      build-container:
+        description: Build and verify OCI container image when Containerfile or Dockerfile is present
+        type: boolean
+        default: true
+      container-file:
+        description: Optional path to Containerfile or Dockerfile
+        type: string
+        default: ""
+      image-name:
+        description: Target OCI image repository (defaults to ghcr.io/<owner>/<repo>)
+        type: string
+        default: ""
+      push-image:
+        description: Push built container image using OIDC / short-lived token on main
+        type: boolean
+        default: false
+      oidc-role-arn:
+        description: Optional cloud IAM role ARN assumed exclusively via GitHub OIDC (no static keys)
+        type: string
+        default: ""
+      aws-region:
+        description: Cloud region used with OIDC role assumption
+        type: string
+        default: "eu-central-1"
+      repo-name:
+        description: Repository name in packaging/components.csv (defaults to caller repository name)
+        type: string
+        default: ""
+      model-repo:
+        description: Enforce OCPI model schema semver and ADR rules
+        type: boolean
+        default: false
+      infra-ref:
+        description: Full 40-char commit SHA of COPUR/EV_PNC_infra-modules matching caller uses pin
+        type: string
+        default: "main"
+      runner:
+        description: Runner label override (defaults to repository variable CI_RUNNER, then ubuntu-latest)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  packaging-and-oidc-gate:
+    name: packaging and oidc gate
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out EV_PNC_infra-modules governance tools
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: COPUR/EV_PNC_infra-modules
+          ref: ${{ inputs.infra-ref }}
+          path: .infra-modules
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Verify OIDC-only credentials and zero long-lived secret keys
+        run: go -C .infra-modules run ./cmd/pnc-reusable-ci verify-caller --root "$GITHUB_WORKSPACE"
+
+      - name: Enforce M-02 strict packaging and component dependency gate
+        env:
+          REPO_NAME: ${{ inputs.repo-name != '' && inputs.repo-name || github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          go -C .infra-modules run ./cmd/pnc-packaging check packaging/components.csv --strict
+          go -C .infra-modules run ./cmd/pnc-packaging deps --components packaging/components.csv --repo "$REPO_NAME" --root "$GITHUB_WORKSPACE"
+          if [ -f "$GITHUB_WORKSPACE/tools/packaging_check.py" ]; then
+            python3 "$GITHUB_WORKSPACE/tools/packaging_check.py" --strict
+          fi
+
+      - name: Check out ADRs for model repositories
+        if: ${{ inputs.model-repo && github.event_name == 'pull_request' }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: COPUR/EV_PNC_docs
+          sparse-checkout: docs/adr
+          path: .adr-src
+          persist-credentials: false
+
+      - name: Enforce OCPI model semver and ADR gate
+        if: ${{ inputs.model-repo && github.event_name == 'pull_request' }}
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: go -C .infra-modules run ./cmd/pnc-packaging model --base "$PR_BASE" --root "$GITHUB_WORKSPACE" --adr-dir "$GITHUB_WORKSPACE/.adr-src/docs/adr"
+
+  build-test-lint-sbom:
+    name: build, test, lint and sbom
+    needs: packaging-and-oidc-gate
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check out EV_PNC_infra-modules SBOM toolchain
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: COPUR/EV_PNC_infra-modules
+          ref: ${{ inputs.infra-ref }}
+          path: .infra-modules
+          persist-credentials: false
+
+      - name: Detect language stacks
+        id: stack
+        env:
+          WANT_LANG: ${{ inputs.language }}
+        run: |
+          set -euo pipefail
+          has_gradle=false
+          has_maven=false
+          has_go=false
+          has_python=false
+          if [ "$WANT_LANG" = "java" ] || [ "$WANT_LANG" = "auto" ]; then
+            if [ -f build.gradle ] || [ -f build.gradle.kts ] || [ -f settings.gradle ] || [ -f settings.gradle.kts ]; then
+              has_gradle=true
+            fi
+            if [ -f pom.xml ]; then
+              has_maven=true
+            fi
+          fi
+          if [ "$WANT_LANG" = "go" ] || [ "$WANT_LANG" = "auto" ]; then
+            if [ -f go.mod ]; then
+              has_go=true
+            fi
+          fi
+          if [ "$WANT_LANG" = "python" ] || [ "$WANT_LANG" = "auto" ]; then
+            if [ -f pyproject.toml ] || [ -f requirements.txt ] || [ -f setup.py ]; then
+              has_python=true
+            fi
+          fi
+          echo "gradle=$has_gradle" >> "$GITHUB_OUTPUT"
+          echo "maven=$has_maven" >> "$GITHUB_OUTPUT"
+          echo "go=$has_go" >> "$GITHUB_OUTPUT"
+          echo "python=$has_python" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.stack.outputs.gradle == 'true' || steps.stack.outputs.maven == 'true'
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: steps.stack.outputs.gradle == 'true'
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          cache: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: steps.stack.outputs.python == 'true'
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Lint, build, and test (Java / Go / Python)
+        env:
+          HAS_GRADLE: ${{ steps.stack.outputs.gradle }}
+          HAS_MAVEN: ${{ steps.stack.outputs.maven }}
+          HAS_GO: ${{ steps.stack.outputs.go }}
+          HAS_PYTHON: ${{ steps.stack.outputs.python }}
+          GRADLE_TASK: ${{ inputs.gradle-task }}
+          POST_TEST_COMMAND: ${{ inputs.post-test-command }}
+        run: |
+          set -euo pipefail
+          ! git ls-files | grep -E '(\.class$|\.py[cod]$|(^|/)__pycache__/|(^|/)build/|(^|/)target/|(^|/)\.gradle/|(^|/)\.DS_Store$)'
+          ran=false
+          if [ "$HAS_GRADLE" = "true" ]; then
+            ./gradlew "$GRADLE_TASK" --no-daemon
+            ran=true
+          fi
+          if [ "$HAS_MAVEN" = "true" ]; then
+            mvn -B verify
+            ran=true
+          fi
+          if [ "$HAS_GO" = "true" ]; then
+            unformatted="$(gofmt -l .)"
+            if [ -n "$unformatted" ]; then
+              echo "Unformatted Go files:"
+              echo "$unformatted"
+              exit 1
+            fi
+            go vet ./...
+            go build ./...
+            go test -race ./...
+            ran=true
+          fi
+          if [ "$HAS_PYTHON" = "true" ]; then
+            python3 -m venv "$RUNNER_TEMP/py-ci"
+            if [ -f requirements-dev.txt ]; then
+              "$RUNNER_TEMP/py-ci/bin/pip" install --quiet -r requirements-dev.txt
+            elif [ -f requirements.txt ]; then
+              "$RUNNER_TEMP/py-ci/bin/pip" install --quiet -r requirements.txt
+            elif [ -f pyproject.toml ]; then
+              "$RUNNER_TEMP/py-ci/bin/pip" install --quiet -e .
+            fi
+            "$RUNNER_TEMP/py-ci/bin/python" -m compileall -q .
+            if "$RUNNER_TEMP/py-ci/bin/python" -m ruff --version >/dev/null 2>&1; then
+              "$RUNNER_TEMP/py-ci/bin/python" -m ruff check .
+            fi
+            if "$RUNNER_TEMP/py-ci/bin/python" -m pytest --version >/dev/null 2>&1; then
+              "$RUNNER_TEMP/py-ci/bin/python" -m pytest -q
+            else
+              "$RUNNER_TEMP/py-ci/bin/python" -m unittest discover -v
+            fi
+            ran=true
+          fi
+          if [ "$ran" = "false" ]; then
+            echo "No supported Java, Go, or Python build manifest detected"
+            exit 1
+          fi
+          if [ -n "$POST_TEST_COMMAND" ]; then
+            bash -euo pipefail -c "$POST_TEST_COMMAND"
+          fi
+
+      - name: Generate CycloneDX 1.5 SBOM
+        run: go -C .infra-modules run ./cmd/pnc-reusable-ci sbom --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/sbom.cdx.json"
+
+      - name: Upload CycloneDX SBOM artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cyclonedx-sbom
+          path: ${{ runner.temp }}/sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 14
+
+  container-image:
+    name: container image via oidc
+    needs: build-test-lint-sbom
+    if: ${{ inputs.build-container }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check out EV_PNC_infra-modules container verifier
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: COPUR/EV_PNC_infra-modules
+          ref: ${{ inputs.infra-ref }}
+          path: .infra-modules
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Assume cloud role via short-lived GitHub OIDC token
+        if: ${{ inputs.oidc-role-arn != '' }}
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ inputs.oidc-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Verify non-root container policy and build OCI image
+        env:
+          EXPLICIT_CONTAINER_FILE: ${{ inputs.container-file }}
+          INPUT_IMAGE_NAME: ${{ inputs.image-name }}
+          REPO_FULL: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          PUSH_IMAGE: ${{ inputs.push-image }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          cfile="$EXPLICIT_CONTAINER_FILE"
+          if [ -z "$cfile" ]; then
+            if [ -f Containerfile ]; then
+              cfile="Containerfile"
+            elif [ -f Dockerfile ]; then
+              cfile="Dockerfile"
+            fi
+          fi
+          if [ -z "$cfile" ]; then
+            echo "No Containerfile or Dockerfile present in repository; skipping OCI image build."
+            exit 0
+          fi
+          go -C .infra-modules run ./cmd/pnc-reusable-ci verify-container --file "$cfile"
+          img="$INPUT_IMAGE_NAME"
+          if [ -z "$img" ]; then
+            lower_repo="$(printf '%s' "$REPO_FULL" | tr '[:upper:]' '[:lower:]')"
+            img="ghcr.io/${lower_repo}"
+          fi
+          docker build --file "$cfile" --tag "${img}:${COMMIT_SHA}" .
+          if [ "$PUSH_IMAGE" = "true" ] && [ "$REF_NAME" = "refs/heads/main" ]; then
+            docker push "${img}:${COMMIT_SHA}"
+          fi

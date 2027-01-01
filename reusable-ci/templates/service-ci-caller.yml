@@ -1,0 +1,24 @@
+name: ci
+
+# Caller template for COPUR/EV_PNC_infra-modules/.github/workflows/reusable-service-ci.yml (PLT-32 / UC-PLT-33).
+# Replace <commit-sha> with the full 40-char commit SHA of COPUR/EV_PNC_infra-modules, or run:
+#   INFRA_REF=<40-char-sha> scripts/sync-reusable-ci-prs.sh OWNER/REPO
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  service-ci:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/reusable-service-ci.yml@<commit-sha> # EV_PNC_infra-modules
+    with:
+      infra-ref: <commit-sha>
+      language: auto
+      build-container: true
