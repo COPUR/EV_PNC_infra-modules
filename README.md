@@ -20,7 +20,19 @@ Reusable Terraform modules, Helm library charts, Go 1.27 packaging/auditor/appro
 
 The context repository standard is described in [context-standard/README.md](context-standard/README.md).
 
-## Verification
+## Owning Squad
+
+- **Owner:** `platform squad` (`PLT`, `UC-PLT-17` / `PLT-FS-07` / `PLT-F19`)
+
+## How to Run
+
+```bash
+go run ./cmd/pnc-auditor --help
+go run ./cmd/pnc-packaging --help
+bash scripts/smoke-test.sh
+```
+
+## How to Test (Verification)
 
 ```bash
 go vet ./...
